@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { QRCodeCanvas } from "qrcode.react";
 import { supabase } from "@/lib/supabase";
+
 interface Employee {
   id: string;
   name: string;
@@ -10,18 +11,30 @@ interface Employee {
 
 export default function EmployeesPage() {
   const [companyName, setCompanyName] = useState("");
-const [companyId, setCompanyId] = useState("");
+  const [companyId, setCompanyId] = useState("");
+  const [companyCode, setCompanyCode] = useState("");
   const [employeeName, setEmployeeName] = useState("");
   const [employees, setEmployees] = useState<Employee[]>([]);
-const [loaded, setLoaded] = useState(false);
-const [siteOrigin, setSiteOrigin] = useState("");
-useEffect(() => {
-    setSiteOrigin(window.location.origin);
+  const [loaded, setLoaded] = useState(false);
+  const [siteOrigin, setSiteOrigin] = useState("");
+  const [adding, setAdding] = useState(false);
+
+  useEffect(() => {
+    const configuredOrigin = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+
+    setSiteOrigin(
+      configuredOrigin
+        ? configuredOrigin.replace(/\/+$/, "")
+        : window.location.origin
+    );
   }, []);
 
   useEffect(() => {
     async function loadCompanyAndEmployees() {
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
 
       if (authError || !user) {
         window.location.href = "/login";
@@ -30,7 +43,7 @@ useEffect(() => {
 
       const { data: companies, error: companyError } = await supabase
         .from("companies")
-        .select("id, name")
+        .select("id, name, company_code")
         .eq("owner_id", user.id)
         .order("created_at", { ascending: false })
         .limit(1);
@@ -46,6 +59,7 @@ useEffect(() => {
       if (!company) {
         setCompanyName("");
         setCompanyId("");
+        setCompanyCode("");
         setEmployees([]);
         setLoaded(true);
         return;
@@ -53,6 +67,7 @@ useEffect(() => {
 
       setCompanyName(company.name);
       setCompanyId(company.id);
+      setCompanyCode(company.company_code);
 
       const { data: employeeData, error: employeeError } = await supabase
         .from("employees")
@@ -77,32 +92,39 @@ useEffect(() => {
 
     const name = employeeName.trim();
 
-    if (!name) return;
+    if (!name || !companyId || adding) return;
 
-    if (!companyId) {
-      alert("Please register a company before adding employees.");
-      return;
+    setAdding(true);
+
+    try {
+      const { data, error } = await supabase
+        .from("employees")
+        .insert({
+          company_id: companyId,
+          name,
+        })
+        .select("id, name")
+        .single();
+
+      if (error) {
+        alert("Could not add employee: " + error.message);
+        return;
+      }
+
+      setEmployees((current) => [...current, data]);
+      setEmployeeName("");
+    } finally {
+      setAdding(false);
     }
-
-    const { data, error } = await supabase
-      .from("employees")
-      .insert({
-        company_id: companyId,
-        name,
-      })
-      .select("id, name")
-      .single();
-
-    if (error) {
-      alert("Could not add employee: " + error.message);
-      return;
-    }
-
-    setEmployees((current) => [...current, data]);
-    setEmployeeName("");
   }
 
   async function removeEmployee(id: string) {
+    const confirmed = window.confirm(
+      "Are you sure you want to remove this employee?"
+    );
+
+    if (!confirmed) return;
+
     const { error } = await supabase
       .from("employees")
       .delete()
@@ -156,20 +178,35 @@ useEffect(() => {
 
         {companyName && companyId && siteOrigin && (
           <section className="mt-8 rounded-3xl border border-slate-800 bg-slate-900 p-6 text-center">
-            <h2 className="text-2xl font-bold">Company Check-in QR Code</h2>
+            <h2 className="text-2xl font-bold">
+              Universal Company Check-in QR Code
+            </h2>
+
             <p className="mt-2 text-sm text-slate-400">
-              Share this one QR code with all registered employees.
+              Share this same QR code with all your registered employees.
             </p>
 
             <div className="mt-6 inline-flex flex-col items-center rounded-xl bg-white p-5 text-slate-950">
               <QRCodeCanvas
-                value={`${siteOrigin}/check-in?company=${companyId}`}
+                value={`${siteOrigin}/check-in`}
                 size={240}
                 level="H"
-                title={`Check-in QR code for ${companyName}`}
+                title="Universal Attendance Holder check-in QR code"
               />
+
               <p className="mt-4 text-lg font-bold">{companyName}</p>
-              <p className="mt-1 text-sm text-slate-600">Scan to check in</p>
+
+              <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Your Company Code
+              </p>
+
+              <p className="mt-1 text-2xl font-black tracking-widest text-slate-950">
+                {companyCode}
+              </p>
+
+              <p className="mt-2 text-sm text-slate-600">
+                Scan to check in
+              </p>
             </div>
 
             <div>
@@ -181,13 +218,24 @@ useEffect(() => {
                 Print Company QR Code
               </button>
             </div>
+
+            <div className="mt-4">
+              <a
+                href="/check-in"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-block rounded-xl border border-emerald-400 px-5 py-3 font-bold text-emerald-300 hover:bg-emerald-400/10"
+              >
+                Test Check-in Page
+              </a>
+            </div>
           </section>
         )}
 
         {!companyName ? (
           <div className="mt-8 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-6">
             <p className="font-semibold text-amber-200">
-              No company has been registered in this browser.
+              No company has been registered for this account.
             </p>
 
             <a
@@ -203,12 +251,10 @@ useEffect(() => {
               onSubmit={addEmployee}
               className="mt-8 rounded-3xl border border-slate-800 bg-slate-900 p-6 sm:p-8"
             >
-              <h2 className="text-xl font-bold">
-                Add a new employee
-              </h2>
+              <h2 className="text-xl font-bold">Add a new employee</h2>
 
               <p className="mt-2 text-sm text-slate-400">
-                Enter the employee's full name to add them to your register.
+                Enter the employee's full registered name.
               </p>
 
               <label
@@ -221,9 +267,7 @@ useEffect(() => {
               <input
                 id="employeeName"
                 value={employeeName}
-                onChange={(event) =>
-                  setEmployeeName(event.target.value)
-                }
+                onChange={(event) => setEmployeeName(event.target.value)}
                 placeholder="e.g. Sunish Kumar"
                 maxLength={100}
                 required
@@ -232,9 +276,10 @@ useEffect(() => {
 
               <button
                 type="submit"
-                className="mt-5 w-full rounded-xl bg-emerald-400 px-6 py-3 font-bold text-slate-950 transition hover:bg-emerald-300 sm:w-auto"
+                disabled={adding}
+                className="mt-5 w-full rounded-xl bg-emerald-400 px-6 py-3 font-bold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-60 sm:w-auto"
               >
-                + Add employee
+                {adding ? "Adding..." : "+ Add employee"}
               </button>
             </form>
 
@@ -264,54 +309,59 @@ useEffect(() => {
               ) : (
                 <div className="mt-5 space-y-3">
                   {employees.map((employee, index) => (
-  <div
-    key={employee.id}
-    className="rounded-2xl border border-slate-800 bg-slate-900 p-5"
-  >
-    <div className="flex items-center justify-between gap-4">
-      <div className="flex min-w-0 items-center gap-4">
-        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-400/10 font-bold text-emerald-400">
-          {index + 1}
-        </div>
+                    <div
+                      key={employee.id}
+                      className="rounded-2xl border border-slate-800 bg-slate-900 p-5"
+                    >
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex min-w-0 items-center gap-4">
+                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-400/10 font-bold text-emerald-400">
+                            {index + 1}
+                          </div>
 
-        <div className="min-w-0">
-          <p className="break-words font-semibold">{employee.name}</p>
-          <p className="mt-1 text-xs text-slate-500">
-            ID: {employee.id.slice(0, 8)}
-          </p>
-        </div>
-      </div>
+                          <div className="min-w-0">
+                            <p className="break-words font-semibold">
+                              {employee.name}
+                            </p>
 
-      <button
-        type="button"
-        onClick={() => removeEmployee(employee.id)}
-        className="shrink-0 rounded-lg border border-red-500/30 px-3 py-2 text-sm text-red-300 hover:bg-red-500/10"
-      >
-        Remove
-      </button>
-    </div>
+                            <p className="mt-1 text-xs text-slate-500">
+                              ID: {employee.id.slice(0, 8)}
+                            </p>
+                          </div>
+                        </div>
 
-  </div>
-))}
+                        <button
+                          type="button"
+                          onClick={() => removeEmployee(employee.id)}
+                          className="shrink-0 rounded-lg border border-red-500/30 px-3 py-2 text-sm text-red-300 hover:bg-red-500/10"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </section>
 
             <div className="mt-10 rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
-              <h3 className="font-bold">Next: Employee QR codes</h3>
+              <h3 className="font-bold">
+                How employee check-in works
+              </h3>
 
               <p className="mt-2 text-sm leading-6 text-slate-400">
-                Once your employees are registered, we'll generate a unique
-                QR code for each person, with their name underneath, ready
-                to print and display at your workplace.
+                Every employee uses the same company QR code. They scan it
+                using their phone, enter the company name, company code, and
+                their registered full name, then tap PRESENT. Their attendance
+                is recorded in your company account.
               </p>
             </div>
           </>
         )}
 
         <footer className="mt-12 border-t border-slate-800 pt-6 text-xs leading-5 text-slate-500">
-          Prototype version. Company and employee information is stored
-          locally in this browser and is not yet shared between devices.
+          Attendance Holder. Company and employee information is stored in
+          your connected database.
         </footer>
       </div>
     </main>

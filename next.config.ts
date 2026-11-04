@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  allowedDevOrigins: ["reservoir-senate-graphical-logistics.trycloudflare.com"],
   /* config options here */
   experimental: {
     agentFeedback: true,

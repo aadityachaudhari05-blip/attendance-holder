@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import Image from "next/image";
 
 export default function Home() {
   const [showForm, setShowForm] = useState(false);
@@ -96,14 +97,15 @@ export default function Home() {
   return (
     <main className="min-h-screen bg-slate-950 text-white">
       <nav className="mx-auto flex max-w-7xl items-center justify-between px-6 py-6">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-400 text-xl font-black text-slate-950">
-            A
-          </div>
-
-          <span className="text-xl font-bold tracking-tight">
-            Attendance <span className="text-emerald-400">Holder</span>
-          </span>
+        <div className="flex items-center">
+          <Image
+            src="/attendance-holder-logo.png"
+            alt="Attendance Holder"
+            width={220}
+            height={80}
+            priority
+            className="h-16 w-auto object-contain"
+          />
         </div>
 
         <span className="hidden text-sm text-slate-400 sm:block">
