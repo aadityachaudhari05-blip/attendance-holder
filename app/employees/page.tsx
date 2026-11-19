@@ -10,16 +10,32 @@ interface Employee {
 }
 
 export default function EmployeesPage() {
+  const [googleNotice, setGoogleNotice] = useState("");
+  const [googleNoticeError, setGoogleNoticeError] = useState(false);
   const [companyName, setCompanyName] = useState("");
   const [companyId, setCompanyId] = useState("");
   const [companyCode, setCompanyCode] = useState("");
   const [employeeName, setEmployeeName] = useState("");
+  const [employeeSearch, setEmployeeSearch] = useState("");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [siteOrigin, setSiteOrigin] = useState("");
   const [adding, setAdding] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+
+    if (params.get("google") === "connected") {
+      setGoogleNotice("Google Sheets connected successfully!");
+      window.history.replaceState({}, "", window.location.pathname);
+    } else if (params.get("google_error")) {
+      setGoogleNotice("Google connection failed. Please try again.");
+      setGoogleNoticeError(true);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+
     const configuredOrigin = process.env.NEXT_PUBLIC_SITE_URL?.trim();
 
     setSiteOrigin(
@@ -73,6 +89,7 @@ export default function EmployeesPage() {
         .from("employees")
         .select("id, name")
         .eq("company_id", company.id)
+        .eq("is_active", true)
         .order("created_at", { ascending: true });
 
       if (employeeError) {
@@ -120,16 +137,17 @@ export default function EmployeesPage() {
 
   async function removeEmployee(id: string) {
     const confirmed = window.confirm(
-      "Are you sure you want to remove this employee?"
+      "Remove this employee from the active list? Their attendance history will be preserved."
     );
 
     if (!confirmed) return;
 
     const { error } = await supabase
       .from("employees")
-      .delete()
+      .update({ is_active: false })
       .eq("id", id)
-      .eq("company_id", companyId);
+      .eq("company_id", companyId)
+      .eq("is_active", true);
 
     if (error) {
       alert("Could not remove employee: " + error.message);
@@ -140,6 +158,159 @@ export default function EmployeesPage() {
       current.filter((employee) => employee.id !== id)
     );
   }
+
+  async function exportAttendance(destination: "calc" | "excel" | "google") {
+    if (!companyId || exporting) return;
+
+    setExporting(true);
+
+    try {
+      if (destination === "google") {
+        const {
+          data: { session },
+          error: sessionError,
+        } = await supabase.auth.getSession();
+
+        if (sessionError || !session?.access_token) {
+          throw new Error("Please log in again.");
+        }
+
+        const syncResponse = await fetch("/api/google/sync", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+          },
+        });
+
+        const syncResult = await syncResponse.json();
+
+        if (syncResponse.ok) {
+          alert(
+            `${syncResult.message}\\n\\nYour Google spreadsheet is ready:\\n${syncResult.spreadsheetUrl}`
+          );
+          setExportMenuOpen(false);
+          return;
+        }
+
+        if (
+          syncResponse.status === 400 &&
+          syncResult.error === "Connect your Google account first."
+        ) {
+          const connectResponse = await fetch("/api/google/connect", {
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+            },
+          });
+
+          const connectResult = await connectResponse.json();
+
+          if (!connectResponse.ok || !connectResult.authorizationUrl) {
+            throw new Error(
+              connectResult.error || "Could not start Google connection."
+            );
+          }
+
+          window.location.href = connectResult.authorizationUrl;
+          return;
+        }
+
+        throw new Error(syncResult.error || "Google Sheets update failed.");
+      }
+
+      const allRecords: {
+        employee_id: string;
+        attendance_date: string;
+        arrival_time: string;
+        status: string;
+      }[] = [];
+
+      let offset = 0;
+      const pageSize = 1000;
+
+      while (true) {
+        const { data, error } = await supabase
+          .from("attendance")
+          .select("employee_id, attendance_date, arrival_time, status")
+          .eq("company_id", companyId)
+          .order("attendance_date", { ascending: false })
+          .order("arrival_time", { ascending: true })
+          .range(offset, offset + pageSize - 1);
+
+        if (error) {
+          throw new Error(error.message);
+        }
+
+        const batch = data ?? [];
+        allRecords.push(...batch);
+
+        if (batch.length < pageSize) break;
+        offset += pageSize;
+      }
+
+      const employeeNames = new Map(
+        employees.map((employee) => [employee.id, employee.name])
+      );
+
+      const escapeCsv = (value: unknown) => {
+        let text = String(value ?? "");
+
+        if (/^[=+\-@\t\r]/.test(text)) {
+          text = "'" + text;
+        }
+
+        return '"' + text.replace(/"/g, '""') + '"';
+      };
+
+      const rows = [
+        ["Employee Name", "Attendance Date", "Arrival Time", "Status"],
+        ...allRecords.map((record) => [
+          employeeNames.get(record.employee_id) ?? "Employee no longer registered",
+          record.attendance_date,
+          record.arrival_time,
+          record.status,
+        ]),
+      ];
+
+      const csv = "\uFEFF" + rows
+        .map((row) => row.map(escapeCsv).join(","))
+        .join("\r\n");
+
+      const blob = new Blob([csv], {
+        type: "text/csv;charset=utf-8;",
+      });
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const safeCompanyName = companyName
+        .replace(/[^a-z0-9]+/gi, "-")
+        .replace(/^-|-$/g, "")
+        .toLowerCase();
+
+      link.href = url;
+      link.download = `attendance-holder-${safeCompanyName || "company"}-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+
+      alert(
+        `Your attendance CSV has been downloaded. Open it with ${destination === "calc" ? "LibreOffice Calc" : "Microsoft Excel"}.`
+      );
+
+      setExportMenuOpen(false);
+    } catch (error) {
+      alert(
+        "Could not export attendance: " +
+          (error instanceof Error ? error.message : "Unknown error")
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const filteredEmployees = employees.filter((employee) =>
+    employee.name.toLowerCase().includes(employeeSearch.trim().toLowerCase())
+  );
 
   if (!loaded) {
     return (
@@ -176,6 +347,19 @@ export default function EmployeesPage() {
           </p>
         </header>
 
+        {googleNotice && (
+          <div
+            role="status"
+            className={`mt-6 rounded-xl border p-4 text-sm ${
+              googleNoticeError
+                ? "border-red-500/30 bg-red-500/10 text-red-300"
+                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+            }`}
+          >
+            {googleNotice}
+          </div>
+        )}
+
         {companyName && companyId && siteOrigin && (
           <section className="mt-8 rounded-3xl border border-slate-800 bg-slate-900 p-6 text-center">
             <h2 className="text-2xl font-bold">
@@ -188,7 +372,7 @@ export default function EmployeesPage() {
 
             <div className="mt-6 inline-flex flex-col items-center rounded-xl bg-white p-5 text-slate-950">
               <QRCodeCanvas
-                value={`${siteOrigin}/check-in`}
+                value="https://attendance-holder.vercel.app/check-in"
                 size={240}
                 level="H"
                 title="Universal Attendance Holder check-in QR code"
@@ -294,6 +478,58 @@ export default function EmployeesPage() {
                 </span>
               </div>
 
+              {employees.length > 0 && (
+                <input
+                  type="search"
+                  value={employeeSearch}
+                  onChange={(event) => setEmployeeSearch(event.target.value)}
+                  placeholder="Search employees by name..."
+                  aria-label="Search employees by name"
+                  className="mt-5 w-full rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-white outline-none placeholder:text-slate-500 focus:border-emerald-400"
+                />
+              )}
+
+              <div className="relative mt-3">
+                <button
+                  type="button"
+                  onClick={() => setExportMenuOpen((open) => !open)}
+                  disabled={exporting || !companyId}
+                  className="w-full rounded-xl border border-emerald-400 bg-emerald-400/10 px-4 py-3 text-left font-bold text-emerald-300 hover:bg-emerald-400/20 disabled:opacity-60"
+                >
+                  {exporting ? "Preparing attendance..." : "Update to Spreadsheet"}
+                  <span className="float-right">{exportMenuOpen ? "▲" : "▼"}</span>
+                </button>
+
+                {exportMenuOpen && (
+                  <div className="mt-2 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-xl">
+                    <button
+                      type="button"
+                      onClick={() => exportAttendance("calc")}
+                      disabled={exporting}
+                      className="block w-full px-4 py-3 text-left hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      LibreOffice Calc
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => exportAttendance("excel")}
+                      disabled={exporting}
+                      className="block w-full border-t border-slate-800 px-4 py-3 text-left hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      Microsoft Excel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => exportAttendance("google")}
+                      disabled={exporting}
+                      className="block w-full border-t border-slate-800 px-4 py-3 text-left hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      Google Sheets
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {employees.length === 0 ? (
                 <div className="mt-5 rounded-2xl border border-dashed border-slate-700 p-10 text-center">
                   <div className="text-4xl">👥</div>
@@ -306,9 +542,16 @@ export default function EmployeesPage() {
                     Add your first employee using the form above.
                   </p>
                 </div>
+              ) : filteredEmployees.length === 0 ? (
+                <div className="mt-5 rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center">
+                  <p className="font-semibold">No employees found</p>
+                  <p className="mt-2 text-sm text-slate-400">
+                    Try searching with a different name.
+                  </p>
+                </div>
               ) : (
                 <div className="mt-5 space-y-3">
-                  {employees.map((employee, index) => (
+                  {filteredEmployees.map((employee, index) => (
                     <div
                       key={employee.id}
                       className="rounded-2xl border border-slate-800 bg-slate-900 p-5"

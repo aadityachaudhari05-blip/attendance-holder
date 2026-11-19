@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { rememberAccount } from "@/lib/account-history";
+import { getAllCountries, getAllTimezones, getCountryForTimezone } from "countries-and-timezones";
 
 interface Employee {
   id: string;
@@ -16,9 +18,15 @@ interface AttendanceRecord {
   status: string;
 }
 
-function getLagosDate() {
+const allCountries = Object.values(getAllCountries()).sort((a, b) =>
+  a.name.localeCompare(b.name)
+);
+
+
+
+function getCompanyDate(timezone: string) {
   const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Africa/Lagos",
+    timeZone: timezone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -31,9 +39,49 @@ function getLagosDate() {
 }
 
 export default function DashboardPage() {
+  const [companyId, setCompanyId] = useState("");
   const [companyName, setCompanyName] = useState("");
+  const [managerUsername, setManagerUsername] = useState("");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [companyTimezone, setCompanyTimezone] = useState("Africa/Lagos");
+  const [selectedCountryId, setSelectedCountryId] = useState("NG");
+  const [countrySearch, setCountrySearch] = useState("Nigeria");
+  const [displayTimezone, setDisplayTimezone] = useState("Africa/Lagos");
+  const [deadlineHour, setDeadlineHour] = useState("08");
+  const [deadlineMinute, setDeadlineMinute] = useState("00");
+  const [deadlinePeriod, setDeadlinePeriod] = useState("AM");
+
+  const selectedCountry = allCountries.find(
+    (country) => country.id === selectedCountryId
+  );
+
+  const filteredCountries = allCountries.filter((country) =>
+    country.name.toLowerCase().includes(countrySearch.toLowerCase())
+  );
+
+  const countryTimezones = Object.values(
+    getAllTimezones({ deprecated: true })
+  ).filter((timezone) =>
+    timezone.countries.includes(selectedCountryId as (typeof timezone.countries)[number])
+  );
+
+  const countrySpecificTimezones = countryTimezones.filter(
+    (timezone) => timezone.countries.length === 1
+  );
+
+  const availableTimezones = (
+    countrySpecificTimezones.length
+      ? countrySpecificTimezones
+      : countryTimezones
+  ).map((timezone) => timezone.name).sort();
+
+  if (!selectedCountryId && companyTimezone === "UTC") {
+    availableTimezones.push("UTC");
+  }
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState("");
+  const [settingsError, setSettingsError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
 
@@ -49,9 +97,26 @@ export default function DashboardPage() {
         return;
       }
 
+      const { data: manager, error: managerError } = await supabase
+        .from("manager_accounts")
+        .select("username")
+        .eq("auth_user_id", user.id)
+        .maybeSingle();
+
+      if (managerError) {
+        console.error("Could not load manager username:", managerError.message);
+      } else {
+        const username = manager?.username ?? "";
+        setManagerUsername(username);
+
+        if (username) {
+          rememberAccount(username);
+        }
+      }
+
       const { data: companies, error: companyError } = await supabase
         .from("companies")
-        .select("id, name")
+        .select("id, name, arrival_deadline, timezone")
         .eq("owner_id", user.id)
         .order("created_at", { ascending: false })
         .limit(1);
@@ -70,7 +135,35 @@ export default function DashboardPage() {
         return;
       }
 
+      const timezone = company.timezone || "Africa/Lagos";
+      const deadline = (company.arrival_deadline || "08:00:00").slice(0, 5);
+
+      setCompanyId(company.id);
       setCompanyName(company.name);
+      setCompanyTimezone(timezone);
+      setDisplayTimezone(timezone);
+
+      const savedCountry = getCountryForTimezone(timezone);
+      setSelectedCountryId(savedCountry?.id ?? "");
+      setCountrySearch(savedCountry?.name ?? "");
+
+      const [savedHour, savedMinute] = deadline.split(":");
+      const savedHourNumber = Number(savedHour);
+
+      setDeadlineHour(String(savedHourNumber % 12 || 12).padStart(2, "0"));
+      setDeadlineMinute(savedMinute);
+      setDeadlinePeriod(savedHourNumber >= 12 ? "PM" : "AM");
+
+      let today: string;
+      try {
+        today = getCompanyDate(timezone);
+      } catch {
+        setErrorMessage(
+          "Your company's timezone is invalid. Please correct it in attendance settings."
+        );
+        setLoading(false);
+        return;
+      }
 
       const { data: employeeData, error: employeeError } = await supabase
         .from("employees")
@@ -88,7 +181,7 @@ export default function DashboardPage() {
         .from("attendance")
         .select("id, employee_id, attendance_date, arrival_time, status")
         .eq("company_id", company.id)
-        .eq("attendance_date", getLagosDate())
+        .eq("attendance_date", today)
         .order("arrival_time", { ascending: true });
 
       if (attendanceError) {
@@ -118,9 +211,95 @@ export default function DashboardPage() {
     (employee) => !presentIds.has(employee.id)
   ).length;
 
+  async function saveAttendanceSettings(
+    event: React.FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
+
+    if (!companyId || savingSettings) return;
+
+    setSettingsMessage("");
+    setSettingsError(false);
+
+    const timezone = companyTimezone.trim();
+
+    const hour12 = Number(deadlineHour);
+    const minute = Number(deadlineMinute);
+
+    if (
+      !Number.isInteger(hour12) ||
+      hour12 < 1 ||
+      hour12 > 12 ||
+      !Number.isInteger(minute) ||
+      minute < 0 ||
+      minute > 59 ||
+      !["AM", "PM"].includes(deadlinePeriod)
+    ) {
+      setSettingsMessage("Please enter a valid arrival deadline.");
+      setSettingsError(true);
+      return;
+    }
+
+    const hour24 = (hour12 % 12) + (deadlinePeriod === "PM" ? 12 : 0);
+    const arrivalDeadline =
+      String(hour24).padStart(2, "0") +
+      ":" +
+      String(minute).padStart(2, "0");
+
+    try {
+      new Intl.DateTimeFormat("en-GB", { timeZone: timezone });
+    } catch {
+      setSettingsMessage(
+        "That timezone is not valid. Choose a suggested timezone or enter a valid IANA timezone, such as Africa/Lagos."
+      );
+      setSettingsError(true);
+      return;
+    }
+
+    setSavingSettings(true);
+
+    const { error } = await supabase
+      .from("companies")
+      .update({
+        arrival_deadline: arrivalDeadline,
+        timezone,
+      })
+      .eq("id", companyId);
+
+    setSavingSettings(false);
+
+    if (error) {
+      setSettingsMessage("Could not save settings: " + error.message);
+      setSettingsError(true);
+      return;
+    }
+
+    setCompanyTimezone(timezone);
+    setDisplayTimezone(timezone);
+
+    const { data: refreshedAttendance, error: refreshError } = await supabase
+      .from("attendance")
+      .select("id, employee_id, attendance_date, arrival_time, status")
+      .eq("company_id", companyId)
+      .eq("attendance_date", getCompanyDate(timezone))
+      .order("arrival_time", { ascending: true });
+
+    if (refreshError) {
+      setSettingsMessage(
+        "Settings saved, but attendance could not be refreshed: " +
+          refreshError.message
+      );
+      setSettingsError(true);
+      return;
+    }
+
+    setAttendance(refreshedAttendance ?? []);
+    setSettingsMessage("Attendance settings saved successfully.");
+  }
+
   function formatTime(value: string) {
     return new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Africa/Lagos",
+      timeZone: displayTimezone,
       hour: "2-digit",
       minute: "2-digit",
     }).format(new Date(value));
@@ -149,6 +328,18 @@ export default function DashboardPage() {
             >
               Employees
             </a>
+            <a
+              href="/work-with-ai"
+              className="rounded-xl border border-purple-400/40 px-4 py-2 text-purple-300 hover:bg-purple-400/10"
+            >
+              ✨ Work with AI
+            </a>
+            <a
+              href="/switch-account"
+              className="rounded-xl border border-emerald-400/40 px-4 py-2 text-emerald-400 hover:bg-emerald-400/10"
+            >
+              Switch Account
+            </a>
             <button
               onClick={async () => {
                 await supabase.auth.signOut();
@@ -169,9 +360,21 @@ export default function DashboardPage() {
             {companyName || "Your company"}
           </h1>
           <p className="mt-3 text-slate-400">
-            Today's attendance overview · {getLagosDate()}
+            Today's attendance overview ·{" "}
+            {getCompanyDate(displayTimezone)}
           </p>
         </header>
+
+        <section className="mt-6 rounded-2xl border border-emerald-400/30 bg-emerald-400/10 p-5">
+          <h2 className="text-lg font-bold">Manager Account</h2>
+          <p className="mt-2 text-sm text-slate-300">Your login username</p>
+          <p className="mt-1 text-xl font-black text-emerald-300">
+            {managerUsername || "Loading username..."}
+          </p>
+          <p className="mt-2 text-xs text-slate-400">
+            Keep this username safe. You will need it to sign in.
+          </p>
+        </section>
 
         {errorMessage ? (
           <section className="mt-8 rounded-2xl border border-amber-400/30 bg-amber-400/10 p-6">
@@ -185,6 +388,156 @@ export default function DashboardPage() {
           </section>
         ) : (
           <>
+            <section className="mt-8 rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6">
+              <div className="mb-5">
+                <h2 className="text-xl font-bold">Attendance settings</h2>
+                <p className="mt-1 text-sm text-slate-400">
+                  Set the daily arrival deadline and the timezone used by your
+                  company. Check-ins after the deadline are marked Late.
+                </p>
+              </div>
+
+              <form
+                onSubmit={saveAttendanceSettings}
+                className="grid gap-4 sm:grid-cols-2"
+              >
+                <div>
+                  <span className="mb-2 block text-sm font-semibold text-slate-200">
+                    Daily arrival deadline
+                  </span>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <label>
+                      <span className="mb-1 block text-xs text-slate-400">Hour</span>
+                      <select
+                        value={deadlineHour}
+                        onChange={(event) => setDeadlineHour(event.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-white outline-none focus:border-emerald-400"
+                      >
+                        {Array.from({ length: 12 }, (_, index) => {
+                          const hour = String(index + 1).padStart(2, "0");
+                          return <option key={hour} value={hour}>{hour}</option>;
+                        })}
+                      </select>
+                    </label>
+
+                    <label>
+                      <span className="mb-1 block text-xs text-slate-400">Minute</span>
+                      <select
+                        value={deadlineMinute}
+                        onChange={(event) => setDeadlineMinute(event.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-white outline-none focus:border-emerald-400"
+                      >
+                        {Array.from({ length: 60 }, (_, index) => {
+                          const minute = String(index).padStart(2, "0");
+                          return <option key={minute} value={minute}>{minute}</option>;
+                        })}
+                      </select>
+                    </label>
+
+                    <label>
+                      <span className="mb-1 block text-xs text-slate-400">AM / PM</span>
+                      <select
+                        value={deadlinePeriod}
+                        onChange={(event) => setDeadlinePeriod(event.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-white outline-none focus:border-emerald-400"
+                      >
+                        <option value="AM">AM</option>
+                        <option value="PM">PM</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <span className="mt-2 block text-xs text-slate-500">
+                    Arrivals after this time will be marked Late.
+                  </span>
+                </div>
+
+                <div className="block">
+                  <span className="mb-2 block text-sm font-semibold text-slate-200">
+                    Search for your company's country
+                  </span>
+
+                  <input
+                    type="search"
+                    value={countrySearch}
+                    onChange={(event) => setCountrySearch(event.target.value)}
+                    placeholder="Type a country name, e.g. Nigeria or India"
+                    className="mb-3 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none focus:border-emerald-400"
+                  />
+
+                  <select
+                    value={selectedCountryId}
+                    onChange={(event) => {
+                      const countryId = event.target.value;
+                      const country = allCountries.find(
+                        (item) => item.id === countryId
+                      );
+
+                      setSelectedCountryId(countryId);
+                      setCountrySearch(country?.name ?? "");
+
+                      if (country?.timezones.length) {
+                        setCompanyTimezone(country.timezones[0]);
+                      }
+                    }}
+                    required
+                    className="mb-3 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none focus:border-emerald-400"
+                  >
+                    <option value="">Select a country</option>
+                    {filteredCountries.map((country) => (
+                      <option key={country.id} value={country.id}>
+                        {country.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-semibold text-slate-200">
+                      Company timezone
+                    </span>
+                    <select
+                      value={companyTimezone}
+                      onChange={(event) => setCompanyTimezone(event.target.value)}
+                      required
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none focus:border-emerald-400"
+                    >
+                      {availableTimezones.map((timezone) => (
+                        <option key={timezone} value={timezone}>
+                          {timezone}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <span className="mt-2 block text-xs text-slate-500">
+                    Search for a country, select it, then choose the timezone where your company operates.
+                  </span>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="rounded-xl bg-emerald-400 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {savingSettings ? "Saving..." : "Save attendance settings"}
+                  </button>
+
+                  {settingsMessage && (
+                    <p
+                      role="status"
+                      className={`mt-3 text-sm ${
+                        settingsError ? "text-rose-300" : "text-emerald-300"
+                      }`}
+                    >
+                      {settingsMessage}
+                    </p>
+                  )}
+                </div>
+              </form>
+            </section>
+
             <section className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <StatCard label="Total employees" value={employees.length} />
               <StatCard
@@ -209,7 +562,7 @@ export default function DashboardPage() {
                 <div>
                   <h2 className="text-xl font-bold">Today's check-ins</h2>
                   <p className="mt-1 text-sm text-slate-400">
-                    Attendance recorded for {getLagosDate()}
+                    Attendance recorded for {getCompanyDate(displayTimezone)}
                   </p>
                 </div>
                 <a
@@ -224,7 +577,8 @@ export default function DashboardPage() {
                 <div className="p-10 text-center">
                   <p className="text-lg font-semibold">No check-ins yet</p>
                   <p className="mt-2 text-sm text-slate-400">
-                    Today's attendance will appear here when employees check in.
+                    Today's attendance will appear here when employees check
+                    in.
                   </p>
                 </div>
               ) : (
@@ -275,8 +629,8 @@ export default function DashboardPage() {
             </section>
 
             <p className="mt-6 text-center text-xs text-slate-500">
-              Attendance data is loaded from your Supabase database.
-              Refresh the page to retrieve the latest records.
+              Attendance data is loaded from your Supabase database. Refresh
+              the page to retrieve the latest records.
             </p>
           </>
         )}

@@ -1,9 +1,14 @@
 "use client";
 
-import { useState } from "react";
-import { supabase } from "@/lib/supabase";
+import { useEffect, useState } from "react";
 
 export default function ResetPasswordPage() {
+  const [username, setUsername] = useState("");
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setUsername(params.get("username") || "");
+  }, []);
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
@@ -13,18 +18,25 @@ export default function ResetPasswordPage() {
     setMessage("");
     setLoading(true);
 
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/update-password`,
-    });
+    try {
+      const response = await fetch("/api/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, email }),
+      });
 
-    setLoading(false);
+      const result = await response.json();
 
-    if (error) {
-      setMessage(error.message);
-      return;
+      setMessage(
+        result.message ||
+          result.error ||
+          "Unable to process your request. Please try again."
+      );
+    } catch {
+      setMessage("Unable to connect. Please try again.");
+    } finally {
+      setLoading(false);
     }
-
-    setMessage("If an account exists for this email, check your inbox for the password reset link.");
   }
 
   return (
@@ -42,12 +54,28 @@ export default function ResetPasswordPage() {
         </h1>
 
         <p className="mt-3 text-sm leading-6 text-slate-400">
-          Enter your registered email address and we will send you a secure
-          password-reset link.
+          Enter your manager username and the email address registered
+          with that account. We will send a secure password-reset link
+          if the details match.
         </p>
 
-        <label htmlFor="email" className="mt-7 block text-sm font-semibold">
-          Gmail address
+        <label htmlFor="username" className="mt-7 block text-sm font-semibold">
+          Manager username
+        </label>
+
+        <input
+          id="username"
+          type="text"
+          autoComplete="username"
+          required
+          value={username}
+          onChange={(event) => setUsername(event.target.value)}
+          className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none focus:border-emerald-400"
+          placeholder="Enter your username"
+        />
+
+        <label htmlFor="email" className="mt-5 block text-sm font-semibold">
+          Registered email address
         </label>
 
         <input
@@ -70,10 +98,7 @@ export default function ResetPasswordPage() {
         </button>
 
         {message && (
-          <p
-            role="status"
-            className="mt-4 rounded-xl bg-slate-800 p-3 text-sm"
-          >
+          <p role="status" className="mt-4 rounded-xl bg-slate-800 p-3 text-sm">
             {message}
           </p>
         )}

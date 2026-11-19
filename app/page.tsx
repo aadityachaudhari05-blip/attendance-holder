@@ -7,6 +7,7 @@ import Image from "next/image";
 export default function Home() {
   const [showForm, setShowForm] = useState(false);
   const [companyName, setCompanyName] = useState("");
+  const [managerUsername, setManagerUsername] = useState("");
   const [checkingCompany, setCheckingCompany] = useState(true);
 
   useEffect(() => {
@@ -18,6 +19,16 @@ export default function Home() {
       if (!user) {
         if (active) setCheckingCompany(false);
         return;
+      }
+
+      const { data: manager } = await supabase
+        .from("manager_accounts")
+        .select("username")
+        .eq("auth_user_id", user.id)
+        .maybeSingle();
+
+      if (active && manager?.username) {
+        setManagerUsername(manager.username);
       }
 
       const { data: company, error } = await supabase
@@ -232,6 +243,18 @@ export default function Home() {
                 <h2 className="text-2xl font-bold">Create your company</h2>
                 <p className="mt-2 text-sm text-slate-400">
                   Start setting up your attendance register.
+                </p>
+              </div>
+
+              <div className="mt-6 rounded-xl border border-emerald-400/30 bg-emerald-400/10 p-4">
+                <p className="text-xs font-semibold text-emerald-300">
+                  YOUR MANAGER USERNAME
+                </p>
+                <p className="mt-1 text-lg font-bold text-white">
+                  {managerUsername || "Loading username..."}
+                </p>
+                <p className="mt-1 text-xs text-slate-400">
+                  Keep this username safe. You will use it to sign in.
                 </p>
               </div>
 

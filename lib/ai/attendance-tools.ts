@@ -1,0 +1,951 @@
+import "server-only";
+
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { syncCompanyAttendanceToGoogleSheets } from "@/lib/google/sync-attendance";
+
+type Company = {
+  id: string;
+  name: string;
+  timezone?: string | null;
+};
+
+type ToolArguments = Record<string, unknown>;
+
+function getCompanyDate(timezone: string) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const value = (type: string) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+
+  return `${value("year")}-${value("month")}-${value("day")}`;
+}
+
+function isValidDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+
+  const date = new Date(`${value}T00:00:00.000Z`);
+
+  return (
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
+  );
+}
+
+function getToday(company: Company) {
+  return getCompanyDate(company.timezone || "Africa/Lagos");
+}
+
+function shiftDate(date: string, days: number) {
+  const value = new Date(`${date}T00:00:00.000Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+export const attendanceToolDeclarations = [
+  {
+    name: "get_today_attendance",
+    description:
+      "Get today's employee attendance records in batches of 100. Use page to retrieve additional batches.",
+    parameters: {
+      type: "object",
+      properties: {
+        page: {
+          type: "integer",
+          description: "Page number starting at 1. Each page contains up to 100 records.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_attendance_summary",
+    description:
+      "Get the number of Present, Late, and Absent employees for a date. If no date is supplied, use today.",
+    parameters: {
+      type: "object",
+      properties: {
+        date: {
+          type: "string",
+          description: "Date in YYYY-MM-DD format. Optional.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_attendance_trends",
+    description:
+      "Analyse daily attendance trends over a date range. Returns daily Present, Late, Absent, total check-ins and attendance percentages. Defaults to the last 7 days when no dates are provided. Maximum range is 366 days.",
+    parameters: {
+      type: "object",
+      properties: {
+        start_date: {
+          type: ["string", "null"],
+          description: "Start date in YYYY-MM-DD format, or null to use the default.",
+        },
+        end_date: {
+          type: ["string", "null"],
+          description: "End date in YYYY-MM-DD format, or null to use the default.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_attendance_by_date",
+    description:
+      "Get recorded employee attendance for a specific date in batches of 100. Use page to retrieve additional batches.",
+    parameters: {
+      type: "object",
+      properties: {
+        date: {
+          type: "string",
+          description: "Date in YYYY-MM-DD format.",
+        },
+        page: {
+          type: "integer",
+          description: "Page number starting at 1. Each page contains up to 100 records.",
+        },
+      },
+      required: ["date"],
+    },
+  },
+  {
+    name: "get_absent_employees",
+    description:
+      "Identify employees with no attendance record for a date. Supports optional department filtering and pages of 100 employees.",
+    parameters: {
+      type: "object",
+      properties: {
+        date: {
+          type: "string",
+          description: "Date in YYYY-MM-DD format. Optional; defaults to today.",
+        },
+        department: {
+          type: "string",
+          description: "Optional department name to filter absent employees.",
+        },
+        page: {
+          type: "integer",
+          description: "Page number starting at 1. Each page contains up to 100 employees.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_employee_attendance",
+    description:
+      "Find an employee in the manager's company and retrieve their latest attendance history.",
+    parameters: {
+      type: "object",
+      properties: {
+        employee_name: {
+          type: "string",
+          description: "The employee's name.",
+        },
+      },
+      required: ["employee_name"],
+    },
+  },
+  {
+    name: "list_employees",
+    description:
+      "List all active employees registered in the authenticated manager's company. Returns names and departments in pages of 100. Use this for requests asking for all registered employees, the employee register, or the employee count.",
+    parameters: {
+      type: "object",
+      properties: {
+        page: {
+          type: "integer",
+          description: "Page number starting at 1. Each page contains up to 100 employees.",
+        },
+        department: {
+          type: "string",
+          description: "Optional department name to filter employees.",
+        },
+      },
+    },
+  },
+  {
+    name: "add_employees",
+    description:
+      "Add one or more employees to the authenticated manager's company ONLY when the manager explicitly asks to add them. Skip employees who already exist.",
+    parameters: {
+      type: "object",
+      properties: {
+        names: {
+          type: "array",
+          items: { type: "string" },
+          description: "An array of employee full names to add.",
+        },
+      },
+      required: ["names"],
+    },
+  },
+  {
+    name: "remove_employees",
+    description:
+      "Archive one or more active employees from the authenticated manager's company ONLY when the manager explicitly asks to remove them. This preserves their historical attendance records.",
+    parameters: {
+      type: "object",
+      properties: {
+        names: {
+          type: "array",
+          items: { type: "string" },
+          description: "The exact full names of the active employees to archive.",
+        },
+      },
+      required: ["names"],
+    },
+  },
+  {
+    name: "sync_google_sheets",
+    description:
+      "Synchronise the authenticated company's latest employees and attendance records to its connected Google Sheets spreadsheet. Use when the manager explicitly asks to update, sync, or export attendance to Google Sheets.",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "request_attendance_export",
+    description:
+      "Request an attendance spreadsheet export ONLY when the manager explicitly asks to export or download attendance. Use xlsx for Microsoft Excel and csv for LibreOffice Calc.",
+    parameters: {
+      type: "object",
+      properties: {
+        format: {
+          type: "string",
+          description: "Export format: xlsx or csv.",
+          enum: ["xlsx", "csv"],
+        },
+      },
+      required: ["format"],
+    },
+  },
+];
+
+const PAGE_SIZE = 1000;
+const MAX_AI_ATTENDANCE_RECORDS = 100;
+
+async function getAllCompanyEmployees(company: Company) {
+  const employees = [];
+  let offset = 0;
+
+  while (true) {
+    const { data, error } = await supabaseAdmin
+      .from("employees")
+      .select("id, name, department")
+      .eq("company_id", company.id)
+      .order("id", { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+
+    if (error) {
+      throw new Error("Could not read company employees.");
+    }
+
+    employees.push(...(data ?? []));
+
+    if (!data || data.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
+  }
+
+  return employees;
+}
+
+async function getAttendancePageForDate(
+  company: Company,
+  date: string,
+  page: number,
+) {
+  const safePage = Math.min(Math.max(1, page), 10000);
+  const start = (safePage - 1) * MAX_AI_ATTENDANCE_RECORDS;
+  const end = start + MAX_AI_ATTENDANCE_RECORDS - 1;
+
+  const { data, count, error } = await supabaseAdmin
+    .from("attendance")
+    .select("id, employee_id, attendance_date, arrival_time, status", {
+      count: "exact",
+    })
+    .eq("company_id", company.id)
+    .eq("attendance_date", date)
+    .order("arrival_time", { ascending: true })
+    .order("id", { ascending: true })
+    .range(start, end);
+
+  if (error) {
+    throw new Error("Could not read attendance page.");
+  }
+
+  const employeeIds = [
+    ...new Set((data ?? []).map((record) => record.employee_id)),
+  ];
+
+  let employees: { id: string; name: string; department: string | null }[] = [];
+
+  if (employeeIds.length > 0) {
+    const result = await supabaseAdmin
+      .from("employees")
+      .select("id, name, department")
+      .eq("company_id", company.id)
+      .in("id", employeeIds);
+
+    if (result.error) {
+      throw new Error("Could not read employee details.");
+    }
+
+    employees = result.data ?? [];
+  }
+
+  const employeeMap = new Map(
+    employees.map((employee) => [employee.id, employee]),
+  );
+
+  const attendance = (data ?? []).map((record) => ({
+    employee_id: record.employee_id,
+    employee_name:
+      employeeMap.get(record.employee_id)?.name ?? "Unknown employee",
+    department:
+      employeeMap.get(record.employee_id)?.department ?? null,
+    date: record.attendance_date,
+    arrival_time: record.arrival_time,
+    status: record.status,
+  }));
+
+  return {
+    attendance,
+    total: count ?? 0,
+    page: safePage,
+    total_pages: Math.ceil((count ?? 0) / MAX_AI_ATTENDANCE_RECORDS),
+  };
+}
+
+export async function executeAttendanceTool(
+  name: string,
+  args: ToolArguments,
+  company: Company,
+) {
+  const today = getToday(company);
+
+  if (name === "get_today_attendance") {
+    const page = Number.isInteger(args.page) && (args.page as number) > 0
+      ? (args.page as number)
+      : 1;
+    const result = await getAttendancePageForDate(company, today, page);
+
+    return {
+      company: company.name,
+      date: today,
+      total_checked_in: result.total,
+      page: result.page,
+      page_size: MAX_AI_ATTENDANCE_RECORDS,
+      returned_records: result.attendance.length,
+      total_pages: result.total_pages,
+      has_more_records: result.page < result.total_pages,
+      attendance: result.attendance,
+    };
+  }
+
+  if (name === "list_employees") {
+    const page =
+      Number.isInteger(args.page) && (args.page as number) > 0
+        ? (args.page as number)
+        : 1;
+
+    const department =
+      typeof args.department === "string" ? args.department.trim() : "";
+
+    const pageSize = 100;
+    const start = (page - 1) * pageSize;
+    const end = start + pageSize - 1;
+
+    let query = supabaseAdmin
+      .from("employees")
+      .select("id, name, department", { count: "exact" })
+      .eq("company_id", company.id)
+      .eq("is_active", true);
+
+    if (department) {
+      query = query.eq("department", department);
+    }
+
+    const { data, error, count } = await query
+      .order("created_at", { ascending: true })
+      .range(start, end);
+
+    if (error) {
+      console.error("Holdy employee register query failed:", error);
+      throw new Error("Could not retrieve the employee register.");
+    }
+
+    const total = count ?? 0;
+
+    return {
+      company: company.name,
+      department: department || null,
+      total_active_employees: total,
+      page,
+      page_size: pageSize,
+      total_pages: Math.ceil(total / pageSize),
+      has_more_records: page * pageSize < total,
+      employees: (data ?? []).map((employee) => ({
+        name: employee.name,
+        department: employee.department,
+      })),
+    };
+  }
+
+  if (name === "get_attendance_trends") {
+    const hasStart = args.start_date != null;
+    const hasEnd = args.end_date != null;
+
+    if (hasStart !== hasEnd) {
+      return {
+        error: "Please provide both start_date and end_date, or leave both empty for the last 7 days.",
+      };
+    }
+
+    const startDate = hasStart
+      ? args.start_date
+      : shiftDate(today, -6);
+
+    const endDate = hasEnd
+      ? args.end_date
+      : today;
+
+    if (!isValidDate(startDate) || !isValidDate(endDate)) {
+      return {
+        error: "Please provide valid dates in YYYY-MM-DD format.",
+      };
+    }
+
+    const days =
+      (Date.parse(`${endDate}T00:00:00.000Z`) -
+        Date.parse(`${startDate}T00:00:00.000Z`)) /
+      86400000 + 1;
+
+    if (days < 1 || days > 366) {
+      return {
+        error: "The date range must be between 1 and 366 days.",
+      };
+    }
+
+    const { data, error } = await supabaseAdmin.rpc(
+      "holdy_get_attendance_trends",
+      {
+        p_company_id: company.id,
+        p_start_date: startDate,
+        p_end_date: endDate,
+      },
+    );
+
+    if (error) {
+      console.error("Holdy attendance trends RPC failed:", error);
+      throw new Error("Could not calculate attendance trends.");
+    }
+
+    if (
+      !data ||
+      typeof data !== "object" ||
+      Array.isArray(data) ||
+      !Array.isArray((data as Record<string, unknown>).days)
+    ) {
+      throw new Error("Attendance trends returned invalid data.");
+    }
+
+    const report = data as {
+      total_active_employees: number;
+      start_date: string;
+      end_date: string;
+      days: Array<{
+        date: string;
+        present: number;
+        late: number;
+        absent: number;
+        total_checked_in: number;
+        attendance_percentage: number;
+      }>;
+    };
+
+    if (
+      !Number.isInteger(report.total_active_employees) ||
+      report.total_active_employees < 0 ||
+      report.days.length !== days
+    ) {
+      throw new Error("Attendance trends returned invalid statistics.");
+    }
+
+    return {
+      company: company.name,
+      total_active_employees: report.total_active_employees,
+      start_date: report.start_date,
+      end_date: report.end_date,
+      days: report.days,
+    };
+  }
+
+  if (name === "get_attendance_summary") {
+    const date = args.date === undefined ? today : args.date;
+
+    if (!isValidDate(date)) {
+      return { error: "Please provide a valid date in YYYY-MM-DD format." };
+    }
+
+    const { data, error } = await supabaseAdmin.rpc(
+      "holdy_get_attendance_summary",
+      {
+        p_company_id: company.id,
+        p_date: date,
+      },
+    );
+
+    if (error) {
+      console.error("Holdy attendance summary RPC failed:", error);
+      throw new Error("Could not calculate the attendance summary.");
+    }
+
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("The attendance summary returned invalid data.");
+    }
+
+    const summary = data as Record<string, unknown>;
+    const fields = [
+      "total_employees",
+      "present",
+      "late",
+      "absent",
+      "total_checked_in",
+    ];
+
+    for (const field of fields) {
+      const value = summary[field];
+
+      if (
+        typeof value !== "number" ||
+        !Number.isInteger(value) ||
+        value < 0
+      ) {
+        throw new Error("The attendance summary returned invalid counts.");
+      }
+    }
+
+    return {
+      company: company.name,
+      date,
+      total_employees: summary.total_employees,
+      present: summary.present,
+      late: summary.late,
+      absent: summary.absent,
+      total_checked_in: summary.total_checked_in,
+    };
+  }
+
+  if (name === "get_attendance_by_date") {
+    const date = args.date;
+
+    if (!isValidDate(date)) {
+      return { error: "Please provide a valid date in YYYY-MM-DD format." };
+    }
+
+    const page = Number.isInteger(args.page) && (args.page as number) > 0
+      ? (args.page as number)
+      : 1;
+    const result = await getAttendancePageForDate(company, date, page);
+
+    return {
+      company: company.name,
+      date,
+      total_checked_in: result.total,
+      page: result.page,
+      page_size: MAX_AI_ATTENDANCE_RECORDS,
+      returned_records: result.attendance.length,
+      total_pages: result.total_pages,
+      has_more_records: result.page < result.total_pages,
+      attendance: result.attendance,
+    };
+  }
+
+  if (name === "get_absent_employees") {
+    const date = args.date === undefined ? today : args.date;
+
+    if (!isValidDate(date)) {
+      return { error: "Please provide a valid date in YYYY-MM-DD format." };
+    }
+
+    if (
+      args.department !== undefined &&
+      (typeof args.department !== "string" ||
+        !args.department.trim() ||
+        args.department.length > 100)
+    ) {
+      return { error: "Please provide a valid department name." };
+    }
+
+    const requestedPage =
+      Number.isInteger(args.page) && (args.page as number) > 0
+        ? (args.page as number)
+        : 1;
+
+    const page = Math.min(requestedPage, 10000);
+    const department = typeof args.department === "string"
+      ? args.department.trim()
+      : null;
+
+    const { data, error } = await supabaseAdmin.rpc(
+      "holdy_get_absent_employees",
+      {
+        p_company_id: company.id,
+        p_date: date,
+        p_department: department,
+        p_page: page,
+        p_page_size: MAX_AI_ATTENDANCE_RECORDS,
+      },
+    );
+
+    if (error) {
+      console.error("Holdy absent employees RPC failed:", error);
+      throw new Error("Could not retrieve absent employees.");
+    }
+
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("The absent employees function returned invalid data.");
+    }
+
+    const report = data as Record<string, unknown>;
+    const numericFields = [
+      "total_employees_checked",
+      "total_absent",
+      "page",
+      "page_size",
+      "returned_records",
+      "total_pages",
+    ];
+
+    for (const field of numericFields) {
+      const value = report[field];
+
+      if (
+        typeof value !== "number" ||
+        !Number.isInteger(value) ||
+        value < 0
+      ) {
+        throw new Error("The absent employees function returned invalid counts.");
+      }
+    }
+
+    if (
+      typeof report.has_more_records !== "boolean" ||
+      !Array.isArray(report.absent_employees)
+    ) {
+      throw new Error("The absent employees function returned invalid results.");
+    }
+
+    return {
+      company: company.name,
+      date,
+      department: department,
+      total_employees_checked: report.total_employees_checked,
+      total_absent: report.total_absent,
+      page: report.page,
+      page_size: report.page_size,
+      returned_records: report.returned_records,
+      total_pages: report.total_pages,
+      has_more_records: report.has_more_records,
+      absent_employees: report.absent_employees,
+    };
+  }
+
+  if (name === "get_employee_attendance") {
+    const employeeName = args.employee_name;
+
+    if (
+      typeof employeeName !== "string" ||
+      !employeeName.trim() ||
+      employeeName.length > 100
+    ) {
+      return { error: "Please provide a valid employee name." };
+    }
+
+    const { data, error: searchError } = await supabaseAdmin.rpc(
+      "holdy_find_employees_by_name",
+      {
+        p_company_id: company.id,
+        p_employee_name: employeeName.trim(),
+      },
+    );
+
+    if (searchError) {
+      console.error("Holdy employee search RPC failed:", searchError);
+      throw new Error("Could not search for the employee.");
+    }
+
+    if (!Array.isArray(data)) {
+      throw new Error("Employee search returned invalid data.");
+    }
+
+    const matches = data as Array<{
+      id: string;
+      name: string;
+      department: string | null;
+    }>;
+
+    if (matches.length === 0) {
+      return {
+        error: `No employee named "${employeeName}" was found in this company.`,
+      };
+    }
+
+    if (matches.length > 1) {
+      return {
+        error: "More than one employee has that name. Please clarify which one.",
+        matching_employees: matches.map((employee) => employee.name),
+      };
+    }
+
+    const employee = matches[0];
+
+    const { data: records, error } = await supabaseAdmin
+      .from("attendance")
+      .select("attendance_date, arrival_time, status")
+      .eq("company_id", company.id)
+      .eq("employee_id", employee.id)
+      .order("attendance_date", { ascending: false })
+      .order("arrival_time", { ascending: false })
+      .limit(100);
+
+    if (error) {
+      throw new Error("Could not read employee attendance history.");
+    }
+
+    return {
+      company: company.name,
+      employee: employee.name,
+      department: employee.department,
+      records_found: records?.length ?? 0,
+      attendance_history: records ?? [],
+    };
+  }
+
+  if (name === "add_employees") {
+    if (
+      !Array.isArray(args.names) ||
+      args.names.length === 0 ||
+      args.names.length > 100
+    ) {
+      return { error: "Please provide between 1 and 100 employee names." };
+    }
+
+    const names: string[] = [];
+    const seen = new Set<string>();
+
+    for (const value of args.names) {
+      if (typeof value !== "string") {
+        return { error: "Every employee name must be text." };
+      }
+
+      const employeeName = value.trim();
+
+      if (!employeeName || employeeName.length > 100) {
+        return {
+          error: "Each name must contain between 1 and 100 characters.",
+        };
+      }
+
+      const key = employeeName.toLocaleLowerCase();
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        names.push(employeeName);
+      }
+    }
+
+    const { data: existingNamesData, error: duplicateSearchError } =
+      await supabaseAdmin.rpc("holdy_find_existing_employee_names", {
+        p_company_id: company.id,
+        p_names: names,
+      });
+
+    if (duplicateSearchError) {
+      console.error("Holdy duplicate employee search failed:", duplicateSearchError);
+      throw new Error("Could not check for existing employees.");
+    }
+
+    if (
+      !Array.isArray(existingNamesData) ||
+      !existingNamesData.every((value) => typeof value === "string")
+    ) {
+      throw new Error("Employee duplicate search returned invalid data.");
+    }
+
+    const existingNames = new Set(
+      existingNamesData.map((employeeName) =>
+        employeeName.trim().toLocaleLowerCase()
+      )
+    );
+
+    const toInsert = names.filter(
+      (employeeName) =>
+        !existingNames.has(employeeName.toLocaleLowerCase())
+    );
+
+    const skipped = names.filter(
+      (employeeName) =>
+        existingNames.has(employeeName.toLocaleLowerCase())
+    );
+
+    if (toInsert.length === 0) {
+      return {
+        success: true,
+        added: [],
+        skipped,
+        message: "All these employees already exist.",
+      };
+    }
+
+    const { data: addedEmployees, error: insertError } =
+      await supabaseAdmin
+        .from("employees")
+        .insert(
+          toInsert.map((employeeName) => ({
+            company_id: company.id,
+            name: employeeName,
+          }))
+        )
+        .select("id, name");
+
+    if (insertError) {
+      console.error(
+        "Holdy employee insert database error:",
+        JSON.stringify(insertError, Object.getOwnPropertyNames(insertError))
+      );
+      throw new Error("Could not add the requested employees.");
+    }
+
+    return {
+      success: true,
+      added: addedEmployees ?? [],
+      skipped,
+      message: `${addedEmployees?.length ?? 0} employee(s) added successfully.`,
+    };
+  }
+
+  if (name === "remove_employees") {
+    if (
+      !Array.isArray(args.names) ||
+      args.names.length === 0 ||
+      args.names.length > 100
+    ) {
+      return { error: "Please provide between 1 and 100 employee names." };
+    }
+
+    const requestedNames: string[] = [];
+    const seen = new Set<string>();
+
+    for (const value of args.names) {
+      if (typeof value !== "string") {
+        return { error: "Every employee name must be text." };
+      }
+
+      const employeeName = value.trim();
+
+      if (!employeeName || employeeName.length > 100) {
+        return {
+          error: "Each name must contain between 1 and 100 characters.",
+        };
+      }
+
+      const key = employeeName.toLocaleLowerCase();
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        requestedNames.push(employeeName);
+      }
+    }
+
+    const { data: activeEmployees, error: lookupError } =
+      await supabaseAdmin
+        .from("employees")
+        .select("id, name")
+        .eq("company_id", company.id)
+        .eq("is_active", true);
+
+    if (lookupError) {
+      console.error("Holdy employee archive lookup failed:", lookupError);
+      throw new Error("Could not find the requested active employees.");
+    }
+
+    const requestedKeys = new Set(
+      requestedNames.map((employeeName) => employeeName.toLocaleLowerCase())
+    );
+
+    const matchedEmployees = (activeEmployees ?? []).filter(
+      (employee) =>
+        requestedKeys.has(employee.name.trim().toLocaleLowerCase())
+    );
+
+    const matchedKeys = new Set(
+      matchedEmployees.map((employee) => employee.name.trim().toLocaleLowerCase())
+    );
+
+    const notFound = requestedNames.filter(
+      (employeeName) => !matchedKeys.has(employeeName.toLocaleLowerCase())
+    );
+
+    if (matchedEmployees.length === 0) {
+      return {
+        success: true,
+        archived: [],
+        not_found: notFound,
+        message: "No matching active employees were found. Nothing was changed.",
+      };
+    }
+
+    const employeeIds = matchedEmployees.map((employee) => employee.id);
+
+    const { data: archivedEmployees, error: archiveError } =
+      await supabaseAdmin
+        .from("employees")
+        .update({ is_active: false })
+        .eq("company_id", company.id)
+        .eq("is_active", true)
+        .in("id", employeeIds)
+        .select("id, name");
+
+    if (archiveError) {
+      console.error("Holdy employee archive failed:", archiveError);
+      throw new Error("Could not archive the requested employees.");
+    }
+
+    const archivedCount = archivedEmployees?.length ?? 0;
+    const notFoundMessage = notFound.length
+      ? ` Not found or already archived: ${notFound.join(", ")}.`
+      : "";
+
+    return {
+      success: true,
+      archived: archivedEmployees ?? [],
+      not_found: notFound,
+      message: `${archivedCount} employee(s) archived successfully. Their attendance history was preserved.${notFoundMessage}`,
+    };
+  }
+
+  if (name === "sync_google_sheets") {
+    return await syncCompanyAttendanceToGoogleSheets(company);
+  }
+
+  if (name === "request_attendance_export") {
+    if (args.format !== "xlsx" && args.format !== "csv") {
+      return { error: "Please choose Excel or LibreOffice Calc." };
+    }
+
+    return {
+      action: "export_attendance",
+      format: args.format,
+    };
+  }
+
+  return { error: `Unknown attendance tool: ${name}` };
+}

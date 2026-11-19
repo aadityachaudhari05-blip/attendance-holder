@@ -1,11 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { supabase } from "@/lib/supabase";
 
 export default function SignupPage() {
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
+  const [age, setAge] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -13,27 +17,43 @@ export default function SignupPage() {
   async function handleSignup(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setMessage("");
-    setLoading(true);
 
-    const { error } = await supabase.auth.signUp({
-      email: email.trim(),
-      password,
-      options: {
-        emailRedirectTo: window.location.origin,
-      },
-    });
-
-    setLoading(false);
-
-    if (error) {
-      setMessage(error.message);
+    if (password !== confirmPassword) {
+      setMessage("Your passwords do not match.");
       return;
     }
 
-    setSubmitted(true);
-    setMessage(
-      "Your account has been created! Check your email and click the confirmation link to activate your account."
-    );
+    setLoading(true);
+
+    try {
+      const response = await fetch("/api/signup", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          fullName,
+          email,
+          age,
+          username,
+          password,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        setMessage(result.error || "Registration failed. Please try again.");
+        return;
+      }
+
+      setSubmitted(true);
+      setMessage(result.message);
+    } catch {
+      setMessage("Unable to connect. Please check your internet connection.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -51,43 +71,97 @@ export default function SignupPage() {
         </h1>
 
         <p className="mt-3 text-sm leading-6 text-slate-400">
-          Create your manager account using your email and password.
+          Create your independent Attendance Holder manager account.
         </p>
 
         {!submitted && (
           <>
-            <label htmlFor="email" className="mt-7 block text-sm font-semibold">
+            <label className="mt-7 block text-sm font-semibold">
+              Full name
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={100}
+              autoComplete="name"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none focus:border-emerald-400"
+              placeholder="Your full name"
+            />
+
+            <label className="mt-5 block text-sm font-semibold">
               Email address
             </label>
-
             <input
-              id="email"
               type="email"
-              autoComplete="email"
               required
+              autoComplete="email"
               value={email}
-              onChange={(event) => setEmail(event.target.value)}
+              onChange={(e) => setEmail(e.target.value)}
               className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none focus:border-emerald-400"
               placeholder="you@example.com"
             />
 
-            <label
-              htmlFor="password"
-              className="mt-5 block text-sm font-semibold"
-            >
+            <label className="mt-5 block text-sm font-semibold">
+              Age
+            </label>
+            <input
+              type="number"
+              required
+              min="1"
+              max="120"
+              value={age}
+              onChange={(e) => setAge(e.target.value)}
+              className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none focus:border-emerald-400"
+              placeholder="Your age"
+            />
+
+            <label className="mt-5 block text-sm font-semibold">
+              Username
+            </label>
+            <input
+              type="text"
+              required
+              minLength={6}
+              maxLength={40}
+              autoComplete="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none focus:border-emerald-400"
+              placeholder="Example: Manager2026"
+            />
+            <p className="mt-2 text-xs text-slate-500">
+              At least 6 characters, one letter and two numbers. No spaces.
+              Usernames must be unique.
+            </p>
+
+            <label className="mt-5 block text-sm font-semibold">
               Create password
             </label>
-
             <input
-              id="password"
               type="password"
-              autoComplete="new-password"
-              minLength={8}
               required
+              minLength={8}
+              autoComplete="new-password"
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={(e) => setPassword(e.target.value)}
               className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none focus:border-emerald-400"
               placeholder="At least 8 characters"
+            />
+
+            <label className="mt-5 block text-sm font-semibold">
+              Confirm password
+            </label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none focus:border-emerald-400"
+              placeholder="Enter your password again"
             />
 
             <button
@@ -95,7 +169,7 @@ export default function SignupPage() {
               disabled={loading}
               className="mt-6 w-full rounded-xl bg-emerald-400 px-5 py-3 font-bold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-50"
             >
-              {loading ? "Please wait..." : "Create account"}
+              {loading ? "Creating account..." : "Create account"}
             </button>
           </>
         )}
@@ -106,8 +180,7 @@ export default function SignupPage() {
               Check your email!
             </p>
             <p className="mt-2 break-words text-sm text-slate-300">
-              We sent a confirmation link to {email}. Click it to activate
-              your account.
+              {message}
             </p>
           </div>
         )}
