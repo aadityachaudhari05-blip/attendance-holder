@@ -56,7 +56,7 @@ export async function POST(request: Request) {
           amount: String(AMOUNT_KOBO),
           currency: CURRENCY,
           reference,
-          channels: ["card"],
+          channels: ["card", "apple_pay"],
           callback_url:
             process.env.PAYSTACK_CALLBACK_URL ||
             `${siteUrl}/holdy-premium`,
