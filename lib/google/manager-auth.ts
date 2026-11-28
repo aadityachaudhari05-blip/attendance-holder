@@ -23,6 +23,27 @@ export async function verifyCompanyManager(request: Request) {
     throw new Error("Your session is invalid or expired. Please log in again.");
   }
 
+  // Resolve the real, verified email shared by all usernames.
+  const { data: managerAccount, error: managerError } = await supabaseAdmin
+    .from("manager_accounts")
+    .select("auth_user_id, normalized_email, email_verified_at")
+    .eq("auth_user_id", user.id)
+    .maybeSingle();
+
+  if (managerError || !managerAccount) {
+    throw new Error("Your manager account could not be found.");
+  }
+
+  if (!managerAccount.email_verified_at || !managerAccount.normalized_email) {
+    throw new Error("Please verify your email address before using Holdy AI.");
+  }
+
+  const normalizedEmail = managerAccount.normalized_email.trim().toLowerCase();
+
+  if (!normalizedEmail) {
+    throw new Error("A verified email address is required.");
+  }
+
   const { data: company, error: companyError } = await supabaseAdmin
     .from("companies")
     .select("id, name")
@@ -35,5 +56,10 @@ export async function verifyCompanyManager(request: Request) {
     throw new Error("No company was found for this manager.");
   }
 
-  return { user, company };
+  return {
+    user,
+    company,
+    managerAccount,
+    normalizedEmail,
+  };
 }
