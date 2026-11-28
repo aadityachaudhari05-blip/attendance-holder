@@ -96,6 +96,15 @@ export const attendanceToolDeclarations = [
     },
   },
   {
+    name: "get_weekly_attendance_details",
+    description:
+      "Get a daily employee-by-employee attendance report showing actual names under Present, Late, and Absent for the last 7 days, including today. This tool takes no arguments.",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
     name: "get_attendance_by_date",
     description:
       "Get recorded employee attendance for a specific date in batches of 100. Use page to retrieve additional batches.",
@@ -240,6 +249,7 @@ async function getAllCompanyEmployees(company: Company) {
       .from("employees")
       .select("id, name, department")
       .eq("company_id", company.id)
+      .eq("is_active", true)
       .order("id", { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1);
 
@@ -323,12 +333,156 @@ async function getAttendancePageForDate(
   };
 }
 
+async function getWeeklyAttendanceDetails(
+  company: Company,
+  startDate: string,
+  endDate: string,
+) {
+  const activeEmployees = await getAllCompanyEmployees(company);
+
+  const records: {
+    employee_id: string;
+    attendance_date: string;
+    arrival_time: string | null;
+    status: string;
+  }[] = [];
+
+  let offset = 0;
+
+  while (true) {
+    const { data, error } = await supabaseAdmin
+      .from("attendance")
+      .select("employee_id, attendance_date, arrival_time, status")
+      .eq("company_id", company.id)
+      .gte("attendance_date", startDate)
+      .lte("attendance_date", endDate)
+      .order("attendance_date", { ascending: true })
+      .order("arrival_time", { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+
+    if (error) {
+      throw new Error("Could not read weekly attendance records.");
+    }
+
+    records.push(...(data ?? []));
+
+    if (!data || data.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
+  }
+
+  const employeeIds = [...new Set(records.map((record) => record.employee_id))];
+  const employeeMap = new Map(
+    activeEmployees.map((employee) => [
+      employee.id,
+      { name: employee.name, department: employee.department },
+    ]),
+  );
+
+  for (let i = 0; i < employeeIds.length; i += 500) {
+    const batch = employeeIds.slice(i, i + 500);
+    const { data, error } = await supabaseAdmin
+      .from("employees")
+      .select("id, name, department")
+      .eq("company_id", company.id)
+      .in("id", batch);
+
+    if (error) {
+      throw new Error("Could not read employee names for weekly attendance.");
+    }
+
+    for (const employee of data ?? []) {
+      employeeMap.set(employee.id, {
+        name: employee.name,
+        department: employee.department,
+      });
+    }
+  }
+
+  const recordsByDate = new Map<string, typeof records>();
+
+  for (const record of records) {
+    const dayRecords = recordsByDate.get(record.attendance_date) ?? [];
+    dayRecords.push(record);
+    recordsByDate.set(record.attendance_date, dayRecords);
+  }
+
+  const days = [];
+  let date = startDate;
+
+  while (date <= endDate) {
+    const dayRecords = recordsByDate.get(date) ?? [];
+    const recordedEmployeeIds = new Set<string>();
+
+    const presentEmployees = [];
+    const lateEmployees = [];
+    const otherStatusEmployees = [];
+
+    for (const record of dayRecords) {
+      if (recordedEmployeeIds.has(record.employee_id)) continue;
+      recordedEmployeeIds.add(record.employee_id);
+
+      const employee = employeeMap.get(record.employee_id);
+      const details = {
+        employee_id: record.employee_id,
+        name: employee?.name ?? "Unknown employee",
+        department: employee?.department ?? null,
+        arrival_time: record.arrival_time,
+      };
+
+      if (record.status === "Present") {
+        presentEmployees.push(details);
+      } else if (record.status === "Late") {
+        lateEmployees.push(details);
+      } else {
+        otherStatusEmployees.push({
+          ...details,
+          status: record.status,
+        });
+      }
+    }
+
+    const absentEmployees = activeEmployees
+      .filter((employee) => !recordedEmployeeIds.has(employee.id))
+      .map((employee) => ({
+        employee_id: employee.id,
+        name: employee.name,
+        department: employee.department,
+      }));
+
+    days.push({
+      date,
+      present_count: presentEmployees.length,
+      late_count: lateEmployees.length,
+      absent_count: absentEmployees.length,
+      present_employees: presentEmployees,
+      late_employees: lateEmployees,
+      absent_employees: absentEmployees,
+      other_status_employees: otherStatusEmployees,
+    });
+
+    date = shiftDate(date, 1);
+  }
+
+  return {
+    company: company.name,
+    start_date: startDate,
+    end_date: endDate,
+    total_active_employees: activeEmployees.length,
+    days,
+  };
+}
+
 export async function executeAttendanceTool(
   name: string,
   args: ToolArguments,
   company: Company,
 ) {
   const today = getToday(company);
+
+  if (name === "get_weekly_attendance_details") {
+    const startDate = shiftDate(today, -6);
+    return getWeeklyAttendanceDetails(company, startDate, today);
+  }
 
   if (name === "get_today_attendance") {
     const page = Number.isInteger(args.page) && (args.page as number) > 0
@@ -865,26 +1019,43 @@ export async function executeAttendanceTool(
       }
     }
 
-    const { data: activeEmployees, error: lookupError } =
-      await supabaseAdmin
-        .from("employees")
-        .select("id, name")
-        .eq("company_id", company.id)
-        .eq("is_active", true);
-
-    if (lookupError) {
-      console.error("Holdy employee archive lookup failed:", lookupError);
-      throw new Error("Could not find the requested active employees.");
-    }
-
     const requestedKeys = new Set(
       requestedNames.map((employeeName) => employeeName.toLocaleLowerCase())
     );
 
-    const matchedEmployees = (activeEmployees ?? []).filter(
-      (employee) =>
-        requestedKeys.has(employee.name.trim().toLocaleLowerCase())
-    );
+    const matchedEmployees: { id: string; name: string }[] = [];
+    let offset = 0;
+
+    // Search every active employee in stable batches.
+    while (true) {
+      const { data: employeePage, error: lookupError } =
+        await supabaseAdmin
+          .from("employees")
+          .select("id, name")
+          .eq("company_id", company.id)
+          .eq("is_active", true)
+          .order("id", { ascending: true })
+          .range(offset, offset + PAGE_SIZE - 1);
+
+      if (lookupError) {
+        console.error("Holdy employee archive lookup failed:", lookupError);
+        throw new Error("Could not find the requested active employees.");
+      }
+
+      const page = employeePage ?? [];
+
+      matchedEmployees.push(
+        ...page.filter((employee) =>
+          requestedKeys.has(employee.name.trim().toLocaleLowerCase())
+        )
+      );
+
+      if (page.length < PAGE_SIZE) {
+        break;
+      }
+
+      offset += PAGE_SIZE;
+    }
 
     const matchedKeys = new Set(
       matchedEmployees.map((employee) => employee.name.trim().toLocaleLowerCase())

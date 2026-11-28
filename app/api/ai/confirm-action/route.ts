@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { verifyCompanyManager } from "@/lib/google/manager-auth";
 import { executeAttendanceTool } from "@/lib/ai/attendance-tools";
+import { requireHoldyAccess } from "@/lib/ai/require-holdy-access";
 
 const ALLOWED_ACTIONS = [
   "add_employees",
@@ -11,8 +12,20 @@ const ALLOWED_ACTIONS = [
 
 export async function POST(request: Request) {
   try {
-    const { company } = await verifyCompanyManager(request);
+    const { company, normalizedEmail } = await verifyCompanyManager(request);
     const body = await request.json();
+
+    const access = await requireHoldyAccess(normalizedEmail, body.sessionId);
+
+    if (!access.allowed) {
+      return NextResponse.json(
+        {
+          error: access.error,
+          entitlement: access.entitlement,
+        },
+        { status: access.statusCode },
+      );
+    }
 
     if (
       typeof body.action !== "string" ||

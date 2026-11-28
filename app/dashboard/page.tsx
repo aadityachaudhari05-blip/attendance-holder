@@ -1,5 +1,7 @@
 "use client";
 
+import PremiumSubscribeButton from "@/components/PremiumSubscribeButton";
+
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { rememberAccount } from "@/lib/account-history";
@@ -42,6 +44,7 @@ export default function DashboardPage() {
   const [companyId, setCompanyId] = useState("");
   const [companyName, setCompanyName] = useState("");
   const [managerUsername, setManagerUsername] = useState("");
+  const [managerAvatar, setManagerAvatar] = useState("");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [companyTimezone, setCompanyTimezone] = useState("Africa/Lagos");
@@ -99,7 +102,7 @@ export default function DashboardPage() {
 
       const { data: manager, error: managerError } = await supabase
         .from("manager_accounts")
-        .select("username")
+        .select("username, avatar_url")
         .eq("auth_user_id", user.id)
         .maybeSingle();
 
@@ -108,6 +111,7 @@ export default function DashboardPage() {
       } else {
         const username = manager?.username ?? "";
         setManagerUsername(username);
+        setManagerAvatar(manager?.avatar_url ?? "");
 
         if (username) {
           rememberAccount(username);
@@ -340,11 +344,18 @@ export default function DashboardPage() {
             >
               ✨ Work with AI
             </a>
+            <PremiumSubscribeButton />
             <a
               href="/switch-account"
               className="rounded-xl border border-emerald-400/40 px-4 py-2 text-emerald-400 hover:bg-emerald-400/10"
             >
               Switch Account
+            </a>
+            <a
+              href="/profile"
+              className="rounded-xl border border-emerald-400/40 px-4 py-2 text-emerald-400 hover:bg-emerald-400/10"
+            >
+              Profile
             </a>
             <button
               onClick={async () => {
@@ -372,7 +383,25 @@ export default function DashboardPage() {
         </header>
 
         <section className="mt-6 rounded-2xl border border-emerald-400/30 bg-emerald-400/10 p-5">
-          <h2 className="text-lg font-bold">Manager Account</h2>
+          <div className="mb-4 flex items-center gap-4">
+            {managerAvatar ? (
+              <img
+                src={managerAvatar}
+                alt="Manager profile"
+                className="h-16 w-16 rounded-full border-2 border-emerald-400 object-cover"
+              />
+            ) : (
+              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-400/20 text-2xl font-bold text-emerald-300">
+                {(managerUsername[0] || "M").toUpperCase()}
+              </div>
+            )}
+            <div>
+              <h2 className="text-lg font-bold">Manager Account</h2>
+              <a href="/profile" className="mt-1 inline-block text-sm text-emerald-400 hover:underline">
+                Edit profile →
+              </a>
+            </div>
+          </div>
           <p className="mt-2 text-sm text-slate-300">Your login username</p>
           <p className="mt-1 text-xl font-black text-emerald-300">
             {managerUsername || "Loading username..."}

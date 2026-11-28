@@ -1,5 +1,7 @@
 "use client";
 
+import PremiumSubscribeButton from "@/components/PremiumSubscribeButton";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import {
@@ -370,6 +372,7 @@ export default function ChartsPage() {
           <a href="/work-with-ai" className="rounded-xl border border-purple-400/40 px-4 py-2 text-purple-300 hover:bg-purple-400/10">
             ✨ Work with AI
           </a>
+          <PremiumSubscribeButton />
         </div>
       </nav>
 

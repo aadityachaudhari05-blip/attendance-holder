@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { createWorker } from "tesseract.js";
 import { verifyCompanyManager } from "@/lib/google/manager-auth";
+import { requireHoldyAccess } from "@/lib/ai/require-holdy-access";
 
 
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 
 export async function POST(request: Request) {
   try {
-    await verifyCompanyManager(request);
+    const { normalizedEmail } = await verifyCompanyManager(request);
 
     const apiKey = process.env.GROQ_API_KEY;
 
@@ -21,6 +22,21 @@ export async function POST(request: Request) {
     const formData = await request.formData();
     const image = formData.get("image");
     const typedNames = formData.get("names");
+
+    const access = await requireHoldyAccess(
+      normalizedEmail,
+      formData.get("sessionId")
+    );
+
+    if (!access.allowed) {
+      return NextResponse.json(
+        {
+          error: access.error,
+          entitlement: access.entitlement,
+        },
+        { status: access.statusCode }
+      );
+    }
 
     if (typeof typedNames !== "string" || typedNames.length > 10000) {
       return NextResponse.json(

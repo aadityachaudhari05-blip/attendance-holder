@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Image from "next/image";
 import { QRCodeCanvas } from "qrcode.react";
 import { supabase } from "@/lib/supabase";
 
@@ -412,6 +413,87 @@ export default function EmployeesPage() {
               >
                 Test Check-in Page
               </a>
+            </div>
+
+            <div className="mt-10 rounded-2xl border border-emerald-500/30 bg-slate-950/60 p-5 sm:p-7 text-left">
+              <div className="mb-6 text-center">
+                <h3 className="text-2xl font-bold text-emerald-300">
+                  How It Works
+                </h3>
+                <p className="mt-2 text-sm text-slate-400">
+                  Follow these four simple steps to record your attendance.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
+                <article className="overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 p-3">
+                  <h4 className="mb-3 font-bold text-white">
+                    <span className="mr-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-emerald-400 text-slate-950">1</span>
+                    Scan the QR Code
+                  </h4>
+                  <Image
+                    src="/images/check-in-steps/01-scan-qr.png"
+                    alt="Employee scanning the company QR code with a phone"
+                    width={640}
+                    height={480}
+                    className="h-52 w-full rounded-xl object-contain bg-white"
+                  />
+                  <p className="mt-3 text-center text-sm text-slate-400">
+                    Use your phone camera to scan the company QR code.
+                  </p>
+                </article>
+
+                <article className="overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 p-3">
+                  <h4 className="mb-3 font-bold text-white">
+                    <span className="mr-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-emerald-400 text-slate-950">2</span>
+                    Fill in Your Details
+                  </h4>
+                  <Image
+                    src="/images/check-in-steps/02-enter-details.png"
+                    alt="Employee entering company name, company code and personal name"
+                    width={640}
+                    height={480}
+                    className="h-52 w-full rounded-xl object-contain bg-white"
+                  />
+                  <p className="mt-3 text-center text-sm text-slate-400">
+                    Enter your company name, company code and your name.
+                  </p>
+                </article>
+
+                <article className="overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 p-3">
+                  <h4 className="mb-3 font-bold text-white">
+                    <span className="mr-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-emerald-400 text-slate-950">3</span>
+                    Tap Present
+                  </h4>
+                  <Image
+                    src="/images/check-in-steps/03-tap-present.png"
+                    alt="Employee tapping the Present button to submit attendance"
+                    width={640}
+                    height={480}
+                    className="h-52 w-full rounded-xl object-contain bg-white"
+                  />
+                  <p className="mt-3 text-center text-sm text-slate-400">
+                    Tap the Present button to submit your check-in.
+                  </p>
+                </article>
+
+                <article className="overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 p-3">
+                  <h4 className="mb-3 font-bold text-white">
+                    <span className="mr-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-emerald-400 text-slate-950">4</span>
+                    Attendance Recorded
+                  </h4>
+                  <Image
+                    src="/images/check-in-steps/04-attendance-recorded.png"
+                    alt="Employee attendance appearing in Today's Check-Ins"
+                    width={640}
+                    height={480}
+                    className="h-52 w-full rounded-xl object-contain bg-white"
+                  />
+                  <p className="mt-3 text-center text-sm text-slate-400">
+                    Your attendance will appear in Today's Check-Ins.
+                  </p>
+                </article>
+              </div>
             </div>
           </section>
         )}

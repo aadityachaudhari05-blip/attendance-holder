@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { verifyCompanyManager } from "@/lib/google/manager-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { requireHoldyAccess } from "@/lib/ai/require-holdy-access";
 
 type AttendanceRecord = {
   employee_id: string;
@@ -23,17 +24,31 @@ function csvCell(value: unknown): string {
 
 export async function POST(request: Request) {
   try {
-    const { company } = await verifyCompanyManager(request);
+    const { company, normalizedEmail } = await verifyCompanyManager(request);
 
     let format: string;
+    let sessionId: unknown;
 
     try {
       const body = await request.json();
       format = body?.format;
+      sessionId = body?.sessionId;
     } catch {
       return NextResponse.json(
         { error: "Please select an export format." },
         { status: 400 }
+      );
+    }
+
+    const access = await requireHoldyAccess(normalizedEmail, sessionId);
+
+    if (!access.allowed) {
+      return NextResponse.json(
+        {
+          error: access.error,
+          entitlement: access.entitlement,
+        },
+        { status: access.statusCode },
       );
     }
 
