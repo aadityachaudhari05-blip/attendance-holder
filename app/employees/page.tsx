@@ -8,6 +8,7 @@ import { supabase } from "@/lib/supabase";
 interface Employee {
   id: string;
   name: string;
+  email: string | null;
 }
 
 export default function EmployeesPage() {
@@ -17,8 +18,15 @@ export default function EmployeesPage() {
   const [companyId, setCompanyId] = useState("");
   const [companyCode, setCompanyCode] = useState("");
   const [employeeName, setEmployeeName] = useState("");
+  const [employeeEmail, setEmployeeEmail] = useState("");
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [activeEmployeeIds, setActiveEmployeeIds] = useState<string[]>([]);
+  const [accessLoadingId, setAccessLoadingId] = useState("");
+  const [generatedAccessCode, setGeneratedAccessCode] = useState<{
+    employeeName: string;
+    accessCode: string;
+  } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [siteOrigin, setSiteOrigin] = useState("");
   const [adding, setAdding] = useState(false);
@@ -88,7 +96,7 @@ export default function EmployeesPage() {
 
       const { data: employeeData, error: employeeError } = await supabase
         .from("employees")
-        .select("id, name")
+        .select("id, name, email")
         .eq("company_id", company.id)
         .eq("is_active", true)
         .order("created_at", { ascending: true });
@@ -97,6 +105,33 @@ export default function EmployeesPage() {
         console.error("Could not load employees:", employeeError.message);
       } else {
         setEmployees(employeeData ?? []);
+      }
+
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (session?.access_token) {
+        try {
+          const accessResponse = await fetch("/api/employee-access", {
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+            },
+          });
+
+          const accessResult = await accessResponse.json();
+
+          if (accessResponse.ok) {
+            setActiveEmployeeIds(accessResult.activeEmployeeIds ?? []);
+          } else {
+            console.error(
+              "Could not load employee portal access:",
+              accessResult.error
+            );
+          }
+        } catch (error) {
+          console.error("Could not load employee portal access:", error);
+        }
       }
 
       setLoaded(true);
@@ -109,8 +144,9 @@ export default function EmployeesPage() {
     event.preventDefault();
 
     const name = employeeName.trim();
+    const email = employeeEmail.trim().toLowerCase();
 
-    if (!name || !companyId || adding) return;
+    if (!name || !email || !companyId || adding) return;
 
     setAdding(true);
 
@@ -120,8 +156,9 @@ export default function EmployeesPage() {
         .insert({
           company_id: companyId,
           name,
+          email,
         })
-        .select("id, name")
+        .select("id, name, email")
         .single();
 
       if (error) {
@@ -131,8 +168,97 @@ export default function EmployeesPage() {
 
       setEmployees((current) => [...current, data]);
       setEmployeeName("");
+      setEmployeeEmail("");
     } finally {
       setAdding(false);
+    }
+  }
+
+  async function manageEmployeeAccess(
+    employee: Employee,
+    action: "generate" | "revoke"
+  ) {
+    if (accessLoadingId) return;
+
+    if (
+      action === "revoke" &&
+      !window.confirm(
+        `Revoke employee portal access for ${employee.name}? They will be signed out immediately.`
+      )
+    ) {
+      return;
+    }
+
+    setAccessLoadingId(employee.id);
+
+    try {
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession();
+
+      if (sessionError || !session?.access_token) {
+        throw new Error("Please log in again.");
+      }
+
+      const response = await fetch("/api/employee-access", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          employeeId: employee.id,
+          action,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Could not update employee access.");
+      }
+
+      if (action === "generate") {
+        if (!result.accessCode) {
+          throw new Error("The server did not return an access code.");
+        }
+
+        setActiveEmployeeIds((current) =>
+          current.includes(employee.id) ? current : [...current, employee.id]
+        );
+
+        setGeneratedAccessCode({
+          employeeName: employee.name,
+          accessCode: result.accessCode,
+        });
+      } else {
+        setActiveEmployeeIds((current) =>
+          current.filter((id) => id !== employee.id)
+        );
+        alert(result.message || "Employee portal access revoked.");
+      }
+    } catch (error) {
+      alert(
+        error instanceof Error
+          ? error.message
+          : "Could not update employee access."
+      );
+    } finally {
+      setAccessLoadingId("");
+    }
+  }
+
+  async function copyGeneratedAccessCode() {
+    if (!generatedAccessCode) return;
+
+    try {
+      await navigator.clipboard.writeText(
+        generatedAccessCode.accessCode
+      );
+      alert("Access code copied. Share it securely with the employee.");
+    } catch {
+      alert("Copy failed. Please select and copy the code manually.");
     }
   }
 
@@ -520,7 +646,8 @@ export default function EmployeesPage() {
               <h2 className="text-xl font-bold">Add a new employee</h2>
 
               <p className="mt-2 text-sm text-slate-400">
-                Enter the employee's full registered name.
+                Enter the employee's full registered name and email address.
+                The email will be used for leave notifications.
               </p>
 
               <label
@@ -536,6 +663,24 @@ export default function EmployeesPage() {
                 onChange={(event) => setEmployeeName(event.target.value)}
                 placeholder="e.g. Sunish Kumar"
                 maxLength={100}
+                required
+                className="mt-3 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none placeholder:text-slate-600 focus:border-emerald-400"
+              />
+
+              <label
+                htmlFor="employeeEmail"
+                className="mt-5 block text-sm font-semibold"
+              >
+                Employee email address
+              </label>
+
+              <input
+                id="employeeEmail"
+                type="email"
+                value={employeeEmail}
+                onChange={(event) => setEmployeeEmail(event.target.value)}
+                placeholder="e.g. employee@example.com"
+                maxLength={254}
                 required
                 className="mt-3 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none placeholder:text-slate-600 focus:border-emerald-400"
               />
@@ -649,6 +794,10 @@ export default function EmployeesPage() {
                               {employee.name}
                             </p>
 
+                            <p className="mt-1 break-all text-sm text-slate-400">
+                              {employee.email || "Email not added"}
+                            </p>
+
                             <p className="mt-1 text-xs text-slate-500">
                               ID: {employee.id.slice(0, 8)}
                             </p>
@@ -662,6 +811,59 @@ export default function EmployeesPage() {
                         >
                           Remove
                         </button>
+                      </div>
+
+                      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-4">
+                        {activeEmployeeIds.includes(employee.id) ? (
+                          <>
+                            <span className="mr-auto text-xs font-semibold text-emerald-300">
+                              ✓ Portal access active
+                            </span>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                manageEmployeeAccess(employee, "generate")
+                              }
+                              disabled={accessLoadingId === employee.id}
+                              className="rounded-lg border border-emerald-400/40 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-400/10 disabled:opacity-50"
+                            >
+                              {accessLoadingId === employee.id
+                                ? "Please wait..."
+                                : "Regenerate Code"}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                manageEmployeeAccess(employee, "revoke")
+                              }
+                              disabled={accessLoadingId === employee.id}
+                              className="rounded-lg border border-red-500/30 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/10 disabled:opacity-50"
+                            >
+                              Revoke Access
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <span className="mr-auto text-xs text-slate-400">
+                              Portal access not set up
+                            </span>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                manageEmployeeAccess(employee, "generate")
+                              }
+                              disabled={accessLoadingId === employee.id}
+                              className="rounded-lg bg-emerald-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-300 disabled:opacity-50"
+                            >
+                              {accessLoadingId === employee.id
+                                ? "Generating..."
+                                : "Set Up Portal Access"}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -682,6 +884,69 @@ export default function EmployeesPage() {
               </p>
             </div>
           </>
+        )}
+
+        {generatedAccessCode && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-5"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="employee-access-title"
+          >
+            <div className="w-full max-w-lg rounded-3xl border border-emerald-500/30 bg-slate-900 p-6 shadow-2xl sm:p-8">
+              <div className="text-3xl">🔐</div>
+
+              <h2
+                id="employee-access-title"
+                className="mt-4 text-2xl font-black"
+              >
+                Employee access code
+              </h2>
+
+              <p className="mt-3 text-sm leading-6 text-slate-400">
+                This code belongs to{" "}
+                <strong className="text-white">
+                  {generatedAccessCode.employeeName}
+                </strong>
+                . Share it privately with this employee. It will only be
+                displayed once.
+              </p>
+
+              <div className="mt-6 break-all rounded-xl border border-slate-700 bg-slate-950 p-4 text-center font-mono text-sm text-emerald-300">
+                {generatedAccessCode.accessCode}
+              </div>
+
+              <button
+                type="button"
+                onClick={copyGeneratedAccessCode}
+                className="mt-4 w-full rounded-xl bg-emerald-400 px-5 py-3 font-bold text-slate-950 hover:bg-emerald-300"
+              >
+                Copy Access Code
+              </button>
+
+              <a
+                href="/employee-portal"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-3 block rounded-xl border border-slate-700 px-5 py-3 text-center font-semibold text-white hover:bg-slate-800"
+              >
+                Open Employee Portal
+              </a>
+
+              <button
+                type="button"
+                onClick={() => setGeneratedAccessCode(null)}
+                className="mt-4 w-full py-2 text-sm text-slate-400 hover:text-white"
+              >
+                I've saved the code — close
+              </button>
+
+              <p className="mt-2 text-center text-xs text-amber-300">
+                Closing this window means you cannot view this code again.
+                Regenerate it if it is lost.
+              </p>
+            </div>
+          </div>
         )}
 
         <footer className="mt-12 border-t border-slate-800 pt-6 text-xs leading-5 text-slate-500">

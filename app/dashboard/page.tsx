@@ -47,6 +47,7 @@ export default function DashboardPage() {
   const [managerAvatar, setManagerAvatar] = useState("");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [onLeaveCount, setOnLeaveCount] = useState(0);
   const [companyTimezone, setCompanyTimezone] = useState("Africa/Lagos");
   const [selectedCountryId, setSelectedCountryId] = useState("NG");
   const [countrySearch, setCountrySearch] = useState("Nigeria");
@@ -173,6 +174,7 @@ export default function DashboardPage() {
         .from("employees")
         .select("id, name")
         .eq("company_id", company.id)
+        .eq("is_active", true)
         .order("name", { ascending: true });
 
       if (employeeError) {
@@ -196,8 +198,76 @@ export default function DashboardPage() {
         return;
       }
 
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession();
+
+      if (sessionError || !session) {
+        window.location.replace("/login");
+        return;
+      }
+
+      const leaveResponse = await fetch("/api/leave-management", {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        cache: "no-store",
+      });
+
+      const leaveResult = await leaveResponse.json();
+
+      if (leaveResponse.status === 401) {
+        window.location.replace("/login");
+        return;
+      }
+
+      if (!leaveResponse.ok) {
+        throw new Error(
+          leaveResult.error || "Could not load approved leave."
+        );
+      }
+
+      const approvedLeaveEmployeeIds = new Set<string>(
+        (leaveResult.requests ?? [])
+          .filter(
+            (request: {
+              employee_id: string;
+              status: string;
+              start_date: string;
+              end_date: string;
+            }) =>
+              request.status === "approved" &&
+              request.start_date <= today &&
+              request.end_date >= today
+          )
+          .map((request: { employee_id: string }) => request.employee_id)
+      );
+
+      const activeEmployeeIds = new Set(
+        (employeeData ?? []).map((employee) => employee.id)
+      );
+
+      const checkedInEmployeeIds = new Set(
+        (attendanceData ?? [])
+          .filter((record) => activeEmployeeIds.has(record.employee_id))
+          .map((record) => record.employee_id)
+      );
+
+      const employeesOnLeave = (employeeData ?? []).filter(
+        (employee) =>
+          approvedLeaveEmployeeIds.has(employee.id) &&
+          !checkedInEmployeeIds.has(employee.id)
+      ).length;
+
       setEmployees(employeeData ?? []);
-      setAttendance(attendanceData ?? []);
+      setAttendance(
+        (attendanceData ?? []).filter((record) =>
+          activeEmployeeIds.has(record.employee_id)
+        )
+      );
+      setOnLeaveCount(employeesOnLeave);
       setLoading(false);
     }
 
@@ -211,9 +281,10 @@ export default function DashboardPage() {
   const lateCount = attendance.filter(
     (record) => record.status.toLowerCase() === "late"
   ).length;
-  const absentCount = employees.filter(
-    (employee) => !presentIds.has(employee.id)
-  ).length;
+  const absentCount = Math.max(
+    0,
+    employees.length - presentIds.size - onLeaveCount
+  );
 
   async function saveAttendanceSettings(
     event: React.FormEvent<HTMLFormElement>
@@ -337,6 +408,12 @@ export default function DashboardPage() {
               className="rounded-xl border border-slate-700 px-4 py-2 hover:bg-slate-800"
             >
               Employees
+            </a>
+            <a
+              href="/leave-management"
+              className="rounded-xl border border-amber-400/40 px-4 py-2 text-amber-300 hover:bg-amber-400/10"
+            >
+              Leave Management
             </a>
             <a
               href="/work-with-ai"
@@ -573,7 +650,7 @@ export default function DashboardPage() {
               </form>
             </section>
 
-            <section className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <section className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <StatCard label="Total employees" value={employees.length} />
               <StatCard
                 label="Present"
@@ -586,7 +663,12 @@ export default function DashboardPage() {
                 color="text-amber-400"
               />
               <StatCard
-                label="No check-in recorded"
+                label="On Leave"
+                value={onLeaveCount}
+                color="text-sky-400"
+              />
+              <StatCard
+                label="Absent"
                 value={absentCount}
                 color="text-rose-400"
               />
