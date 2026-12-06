@@ -52,9 +52,6 @@ const organizationStructuredData = {
       "@id": "https://attendance-holder.vercel.app/about#founder",
       "name": "Aaditya Chaudhari",
       "jobTitle": "Founder & CEO",
-      "founder": {
-        "@id": "https://attendance-holder.vercel.app/#organization"
-      },
       "worksFor": {
         "@id": "https://attendance-holder.vercel.app/#organization"
       }
