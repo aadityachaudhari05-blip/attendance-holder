@@ -32,6 +32,36 @@ export const metadata: Metadata = {
   },
 };
 
+const organizationStructuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://attendance-holder.vercel.app/#organization",
+      "name": "Attendance Holder",
+      "alternateName": "Holdy",
+      "url": "https://attendance-holder.vercel.app/",
+      "logo": "https://attendance-holder.vercel.app/attendance-holder-logo.png",
+      "description": "Attendance Holder (Holdy) helps businesses manage employee attendance, staff records, leave requests, and workforce operations online.",
+      "founder": {
+        "@id": "https://attendance-holder.vercel.app/about#founder"
+      }
+    },
+    {
+      "@type": "Person",
+      "@id": "https://attendance-holder.vercel.app/about#founder",
+      "name": "Aaditya Chaudhari",
+      "jobTitle": "Founder & CEO",
+      "founder": {
+        "@id": "https://attendance-holder.vercel.app/#organization"
+      },
+      "worksFor": {
+        "@id": "https://attendance-holder.vercel.app/#organization"
+      }
+    }
+  ]
+};
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
@@ -39,6 +69,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(organizationStructuredData).replace(/</g, "\\u003c"),
+          }}
+        />
         <AccountSessionRecorder />
         {children}
       </body>

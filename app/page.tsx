@@ -176,7 +176,7 @@ export default function Home() {
             <a href="#features" className="hidden text-sm text-white/70 transition hover:text-[#e6bd70] sm:block">
               Features
             </a>
-            <a href="#about" className="hidden text-sm text-white/70 transition hover:text-[#e6bd70] sm:block">
+            <a href="/about" className="hidden text-sm text-white/70 transition hover:text-[#e6bd70] sm:block">
               About
             </a>
             {managerReady ? (
@@ -289,6 +289,9 @@ export default function Home() {
         <section id="about" className="border-t border-white/10 px-6 py-8 text-center">
           <p className="text-xs tracking-[0.2em] text-white/45">
             ATTENDANCE HOLDER · BUILT FOR WORKPLACES EVERYWHERE
+          </p>
+          <p className="mt-3 text-sm text-white/65">
+            Founded by <span className="font-semibold text-[#e6bd70]">Aaditya Chaudhari</span> · Founder &amp; CEO
           </p>
           <p className="mt-3 text-xs text-white/35">
             © 2026 Attendance Holder. All rights reserved.
