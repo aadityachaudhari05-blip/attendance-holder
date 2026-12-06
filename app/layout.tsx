@@ -38,7 +38,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">\n        <AccountSessionRecorder />\n        {children}\n      </body>
+      <body className="min-h-full flex flex-col">
+        <AccountSessionRecorder />\n        {children}\n      </body>
     </html>
   );
 }
