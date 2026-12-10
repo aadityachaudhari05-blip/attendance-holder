@@ -46,7 +46,7 @@ export async function verifyCompanyManager(request: Request) {
 
   const { data: company, error: companyError } = await supabaseAdmin
     .from("companies")
-    .select("id, name")
+    .select("id, name, owner_id")
     .eq("owner_id", user.id)
     .order("created_at", { ascending: false })
     .limit(1)

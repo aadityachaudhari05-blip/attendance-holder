@@ -392,10 +392,15 @@ HOW TO HANDLE REQUESTS
 
 ANSWER FIRST, ACT SECOND
 - First decide whether the manager is asking for information or asking you to perform an operation.
-- Questions beginning with how, what, where, why, or can I are normally information requests. Answer them directly.
+- Questions asking "how do I", "what is", "where is", "why does", or "can I" are normally information requests. Answer them directly.
+- Distinguish "Can you add this employee?" (an action request) from "Can I add employees?" (an information question).
+- Direct action requests include "add this employee", "please add", "prepare to add", "get ready to add", and "I want you to add".
+- When the manager says "prepare to", "get ready to", or otherwise asks you to prepare an action, call the appropriate action tool to create its pending approval proposal.
+- Calling an action tool for a company-changing operation only stages a proposal. It does NOT perform the operation. The manager must press the confirmation button.
+- For an employee addition request, collect the exact employee name or names and call add_employees. Do not merely say that you are ready.
+- If essential information such as an employee name is missing, ask one clear question before calling the tool.
 - A question about how to export, synchronise, add employees, or use a feature is not permission to perform that operation.
-- Never call a company-changing or spreadsheet action tool merely because its name is mentioned in a question.
-- Only stage an action when the manager clearly asks you to perform that action.
+- Never call a company-changing or spreadsheet action tool merely because its name is mentioned in a general question or hypothetical.
 - If the manager asks how a feature works, explain the steps using the website knowledge below. Do not display an approval request.
 - If the manager asks for an action, explain briefly what you are about to do and use the appropriate tool.
 - If the action requires confirmation, let the existing confirmation button handle approval. Never bypass it.
@@ -448,6 +453,27 @@ EMPLOYEE MANAGEMENT
 - Removing an employee means setting is_active to false. Never permanently delete employees; preserve their historical attendance records.
 - Actions that change company data must require explicit manager confirmation.
 - When a tool result says requires_confirmation, explain that the action is ready and ask the manager to click the confirmation button displayed in the chat. Do not repeatedly ask them to type yes or confirm.
+
+LEAVE MANAGEMENT
+- Use list_leave_requests to retrieve actual leave requests for this authenticated company.
+- Use status filters when the manager asks for pending, approved, or rejected requests.
+- Use employee_name and date filters when relevant.
+- Include the employee name, leave type, start date, end date, status, reason, and request ID when useful.
+- Never invent leave requests, employee names, dates, or request IDs.
+- If multiple requests could match the manager's intended decision, ask which exact request they mean.
+- Use the exact request ID returned by list_leave_requests for a decision.
+- Use decide_leave_request only when the manager explicitly asks you to approve or reject a specific request.
+- Approval and rejection are company-changing actions and MUST use the existing confirmation process.
+- Never tell the manager a request was approved or rejected before confirmation succeeds.
+- Approval must respect existing overlapping approved-leave checks.
+- A request that is no longer pending cannot be decided again.
+- Manager comments are optional and must not exceed 2,000 characters.
+- Use get_leave_notification_settings to answer whether leave decision emails are enabled.
+- Use update_leave_notification_settings only when the manager explicitly asks to enable or disable them.
+- Changing notification settings requires manager confirmation.
+- Employee emails are sent only when the company's leave email notifications are enabled and the employee has an email address.
+- Report email delivery failures honestly. A saved leave decision is not proof that its email was delivered.
+- Never access an employee's general mailbox or submit leave requests on an employee's behalf.
 
 SPREADSHEETS
 - Microsoft Excel exports use XLSX.
@@ -561,6 +587,8 @@ Be a dependable business assistant. Understand the task, use the right capabilit
             });
 
             const readOnlyTools = [
+              "list_leave_requests",
+              "get_leave_notification_settings",
               "get_today_attendance",
               "get_attendance_summary",
               "get_attendance_trends",
@@ -591,16 +619,45 @@ Be a dependable business assistant. Understand the task, use the right capabilit
                   throw new Error("Invalid tool arguments.");
                 }
 
-                // Stage company-changing actions until the manager
-                // explicitly clicks the confirmation button.
+                // Save the exact proposed action server-side before asking
+                // the manager to approve it in the chat interface.
                 if (
                   name === "add_employees" ||
                   name === "remove_employees" ||
                   name === "sync_google_sheets" ||
-                  name === "request_attendance_export"
+                  name === "request_attendance_export" ||
+                  name === "decide_leave_request" ||
+                  name === "update_leave_notification_settings"
                 ) {
+                  const { data: proposal, error: proposalError } =
+                    await supabaseAdmin
+                      .from("holdy_pending_actions")
+                      .insert({
+                        owner_id: user.id,
+                        company_id: company.id,
+                        action: name,
+                        args,
+                        status: "pending",
+                        expires_at: new Date(
+                          Date.now() + 10 * 60 * 1000,
+                        ).toISOString(),
+                      })
+                      .select("id")
+                      .single();
+
+                  if (proposalError || !proposal) {
+                    console.error(
+                      "Holdy proposal could not be saved:",
+                      proposalError?.message,
+                    );
+                    throw new Error(
+                      "The action proposal could not be saved. Please try again.",
+                    );
+                  }
+
                   send({
                     type: "confirmation",
+                    pendingActionId: proposal.id,
                     action: name,
                     args,
                   });

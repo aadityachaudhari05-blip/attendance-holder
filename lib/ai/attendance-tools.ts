@@ -2,11 +2,13 @@ import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { syncCompanyAttendanceToGoogleSheets } from "@/lib/google/sync-attendance";
+import { sendLeaveDecisionEmail } from "@/lib/mailer";
 
 type Company = {
   id: string;
   name: string;
   timezone?: string | null;
+  owner_id?: string | null;
 };
 
 type ToolArguments = Record<string, unknown>;
@@ -181,7 +183,7 @@ export const attendanceToolDeclarations = [
   {
     name: "add_employees",
     description:
-      "Add one or more employees to the authenticated manager's company ONLY when the manager explicitly asks to add them. Skip employees who already exist.",
+      "Prepare an employee-addition proposal when the authenticated manager asks to add employees, including phrases such as 'add this employee', 'please add', or 'prepare to add'. This tool only prepares a pending proposal; the manager must explicitly confirm it before any employee is added. Skip employees who already exist.",
     parameters: {
       type: "object",
       properties: {
@@ -217,6 +219,81 @@ export const attendanceToolDeclarations = [
     parameters: {
       type: "object",
       properties: {},
+    },
+  },
+  {
+    name: "list_leave_requests",
+    description:
+      "Read leave requests belonging to the authenticated manager's company. Filter by status, employee name, or date range. Use this before deciding a request.",
+    parameters: {
+      type: "object",
+      properties: {
+        status: {
+          type: "string",
+          enum: ["pending", "approved", "rejected"],
+          description: "Optional leave request status filter.",
+        },
+        employee_name: {
+          type: "string",
+          description: "Optional employee name to filter by.",
+        },
+        start_date: {
+          type: "string",
+          description: "Optional earliest leave start date, YYYY-MM-DD.",
+        },
+        end_date: {
+          type: "string",
+          description: "Optional latest leave end date, YYYY-MM-DD.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_leave_notification_settings",
+    description:
+      "Check whether employee leave decision email notifications are enabled for the authenticated manager's company.",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "decide_leave_request",
+    description:
+      "Prepare approval or rejection of one specific pending leave request. This action requires manager confirmation. Use the request ID returned by list_leave_requests. Never guess a request ID.",
+    parameters: {
+      type: "object",
+      properties: {
+        request_id: {
+          type: "string",
+          description: "Exact UUID of the leave request.",
+        },
+        decision: {
+          type: "string",
+          enum: ["approve", "reject"],
+          description: "Whether to approve or reject the request.",
+        },
+        manager_comment: {
+          type: "string",
+          description: "Optional manager comment, maximum 2000 characters.",
+        },
+      },
+      required: ["request_id", "decision"],
+    },
+  },
+  {
+    name: "update_leave_notification_settings",
+    description:
+      "Prepare to enable or disable employee leave decision email notifications for the authenticated manager's company. Requires manager confirmation.",
+    parameters: {
+      type: "object",
+      properties: {
+        email_enabled: {
+          type: "boolean",
+          description: "True to enable leave emails; false to disable them.",
+        },
+      },
+      required: ["email_enabled"],
     },
   },
   {
@@ -1100,6 +1177,331 @@ export async function executeAttendanceTool(
       archived: archivedEmployees ?? [],
       not_found: notFound,
       message: `${archivedCount} employee(s) archived successfully. Their attendance history was preserved.${notFoundMessage}`,
+    };
+  }
+
+  if (name === "list_leave_requests") {
+    const status = args.status;
+    const employeeFilter =
+      typeof args.employee_name === "string"
+        ? args.employee_name.trim().toLocaleLowerCase()
+        : "";
+
+    if (
+      status !== undefined &&
+      status !== "pending" &&
+      status !== "approved" &&
+      status !== "rejected"
+    ) {
+      return { error: "Invalid leave request status filter." };
+    }
+
+    if (
+      args.start_date !== undefined &&
+      !isValidDate(args.start_date)
+    ) {
+      return { error: "The start date must use YYYY-MM-DD format." };
+    }
+
+    if (
+      args.end_date !== undefined &&
+      !isValidDate(args.end_date)
+    ) {
+      return { error: "The end date must use YYYY-MM-DD format." };
+    }
+
+    if (
+      typeof args.start_date === "string" &&
+      typeof args.end_date === "string" &&
+      args.start_date > args.end_date
+    ) {
+      return { error: "The start date cannot be after the end date." };
+    }
+
+    let query = supabaseAdmin
+      .from("leave_requests")
+      .select(
+        "id, employee_id, leave_type, start_date, end_date, reason, status, manager_comment, decided_at, created_at"
+      )
+      .eq("company_id", company.id)
+      .order("created_at", { ascending: false })
+      .limit(500);
+
+    if (status) query = query.eq("status", status);
+    if (typeof args.start_date === "string") {
+      query = query.gte("start_date", args.start_date);
+    }
+    if (typeof args.end_date === "string") {
+      query = query.lte("end_date", args.end_date);
+    }
+
+    const { data: requests, error } = await query;
+    if (error) throw error;
+
+    const employeeIds = [
+      ...new Set((requests ?? []).map((item) => item.employee_id)),
+    ];
+
+    const { data: employees, error: employeeError } =
+      employeeIds.length > 0
+        ? await supabaseAdmin
+            .from("employees")
+            .select("id, name")
+            .eq("company_id", company.id)
+            .in("id", employeeIds)
+        : { data: [], error: null };
+
+    if (employeeError) throw employeeError;
+
+    const employeeNames = new Map(
+      (employees ?? []).map((employee) => [employee.id, employee.name])
+    );
+
+    const { data: leaveTypes, error: typeError } = await supabaseAdmin
+      .from("leave_types")
+      .select("code, label");
+
+    if (typeError) throw typeError;
+
+    const typeNames = new Map(
+      (leaveTypes ?? []).map((item) => [item.code, item.label])
+    );
+
+    const results = (requests ?? [])
+      .map((item) => ({
+        ...item,
+        employee_name: employeeNames.get(item.employee_id) ?? "Unknown employee",
+        leave_type_label: typeNames.get(item.leave_type) ?? item.leave_type,
+      }))
+      .filter((item) =>
+        !employeeFilter ||
+        item.employee_name.toLocaleLowerCase().includes(employeeFilter)
+      )
+      .slice(0, 100);
+
+    return {
+      success: true,
+      company: company.name,
+      returned: results.length,
+      maximum_returned: 100,
+      requests: results,
+      note: "Use the exact request ID when preparing a decision.",
+    };
+  }
+
+  if (name === "get_leave_notification_settings") {
+    const { data, error } = await supabaseAdmin
+      .from("leave_notification_settings")
+      .select("email_enabled")
+      .eq("company_id", company.id)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    return {
+      success: true,
+      email_enabled: data?.email_enabled ?? false,
+      message: data?.email_enabled
+        ? "Leave email notifications are enabled."
+        : "Leave email notifications are disabled.",
+    };
+  }
+
+  if (name === "decide_leave_request") {
+    const requestId =
+      typeof args.request_id === "string" ? args.request_id.trim() : "";
+
+    const decision = args.decision;
+    const managerComment =
+      typeof args.manager_comment === "string"
+        ? args.manager_comment.trim()
+        : "";
+
+    const uuidPattern =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    if (!uuidPattern.test(requestId)) {
+      return { error: "A valid leave request ID is required." };
+    }
+
+    if (decision !== "approve" && decision !== "reject") {
+      return { error: "Choose approve or reject." };
+    }
+
+    if (managerComment.length > 2000) {
+      return { error: "Manager comments cannot exceed 2,000 characters." };
+    }
+
+    const { data: leaveRequest, error: requestError } =
+      await supabaseAdmin
+        .from("leave_requests")
+        .select("id, employee_id, start_date, end_date, status")
+        .eq("id", requestId)
+        .eq("company_id", company.id)
+        .maybeSingle();
+
+    if (requestError) throw requestError;
+
+    if (!leaveRequest) {
+      return { error: "Leave request not found in this company." };
+    }
+
+    if (leaveRequest.status !== "pending") {
+      return { error: "This leave request has already been reviewed." };
+    }
+
+    if (decision === "approve") {
+      const { data: overlaps, error: overlapError } =
+        await supabaseAdmin
+          .from("leave_requests")
+          .select("id")
+          .eq("company_id", company.id)
+          .eq("employee_id", leaveRequest.employee_id)
+          .eq("status", "approved")
+          .neq("id", leaveRequest.id)
+          .lte("start_date", leaveRequest.end_date)
+          .gte("end_date", leaveRequest.start_date)
+          .limit(1);
+
+      if (overlapError) throw overlapError;
+
+      if (overlaps && overlaps.length > 0) {
+        return {
+          error: "This employee already has approved leave during these dates.",
+        };
+      }
+    }
+
+    const now = new Date().toISOString();
+
+    const updateValues: Record<string, unknown> = {
+      status: decision === "approve" ? "approved" : "rejected",
+      manager_comment: managerComment || null,
+      decided_at: now,
+      updated_at: now,
+    };
+
+    if (company.owner_id) {
+      updateValues.decided_by = company.owner_id;
+    }
+
+    const { data: updated, error: updateError } =
+      await supabaseAdmin
+        .from("leave_requests")
+        .update(updateValues)
+        .eq("id", requestId)
+        .eq("company_id", company.id)
+        .eq("status", "pending")
+        .select(
+          "id, employee_id, leave_type, start_date, end_date, status, manager_comment, decided_at"
+        )
+        .maybeSingle();
+
+    if (updateError?.code === "23P01") {
+      return {
+        error: "This employee already has conflicting leave during these dates.",
+      };
+    }
+
+    if (updateError) throw updateError;
+
+    if (!updated) {
+      return {
+        error: "This request was already reviewed. Refresh the leave requests.",
+      };
+    }
+
+    let emailNotification = "not sent";
+
+    try {
+      const { data: settings, error: settingsError } =
+        await supabaseAdmin
+          .from("leave_notification_settings")
+          .select("email_enabled")
+          .eq("company_id", company.id)
+          .maybeSingle();
+
+      if (settingsError) throw settingsError;
+
+      if (settings?.email_enabled === true) {
+        const { data: employee, error: employeeError } =
+          await supabaseAdmin
+            .from("employees")
+            .select("name, email")
+            .eq("id", updated.employee_id)
+            .eq("company_id", company.id)
+            .maybeSingle();
+
+        if (employeeError) throw employeeError;
+
+        if (employee?.email) {
+          const { data: leaveType, error: typeError } =
+            await supabaseAdmin
+              .from("leave_types")
+              .select("label")
+              .eq("code", updated.leave_type)
+              .maybeSingle();
+
+          if (typeError) throw typeError;
+
+          await sendLeaveDecisionEmail({
+            employeeEmail: employee.email,
+            employeeName: employee.name,
+            companyName: company.name,
+            leaveType: leaveType?.label ?? updated.leave_type,
+            startDate: updated.start_date,
+            endDate: updated.end_date,
+            status: updated.status as "approved" | "rejected",
+            managerComment: updated.manager_comment,
+          });
+
+          emailNotification = "sent";
+        } else {
+          emailNotification = "not sent: employee has no email address";
+        }
+      } else {
+        emailNotification = "not sent: notifications are disabled";
+      }
+    } catch (emailError) {
+      console.error("Holdy leave decision email failed:", emailError);
+      emailNotification = "failed; the leave decision was saved";
+    }
+
+    return {
+      success: true,
+      request: updated,
+      email_notification: emailNotification,
+      message:
+        decision === "approve"
+          ? "Leave request approved."
+          : "Leave request rejected.",
+    };
+  }
+
+  if (name === "update_leave_notification_settings") {
+    if (typeof args.email_enabled !== "boolean") {
+      return { error: "A valid true or false notification setting is required." };
+    }
+
+    const { error } = await supabaseAdmin
+      .from("leave_notification_settings")
+      .upsert(
+        {
+          company_id: company.id,
+          email_enabled: args.email_enabled,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "company_id" }
+      );
+
+    if (error) throw error;
+
+    return {
+      success: true,
+      email_enabled: args.email_enabled,
+      message: args.email_enabled
+        ? "Leave email notifications enabled."
+        : "Leave email notifications disabled.",
     };
   }
 

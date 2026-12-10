@@ -25,6 +25,7 @@ interface Conversation {
 }
 
 interface PendingAction {
+  pendingActionId: string;
   action: string;
   args: Record<string, unknown>;
 }
@@ -165,7 +166,7 @@ const [feedbackState, setFeedbackState] = useState<{
         method: "POST",
         headers,
         body: JSON.stringify({
-          ...pendingAction,
+          pendingActionId: pendingAction.pendingActionId,
           sessionId: sessionIdRef.current,
         }),
       });
@@ -268,23 +269,52 @@ const [feedbackState, setFeedbackState] = useState<{
     }
   }
 
-  function cancelPendingAction() {
-    if (confirmingAction) return;
+  async function cancelPendingAction() {
+    if (!pendingAction || confirmingAction) return;
 
-    setPendingAction(null);
-    setMessages((current) => {
-      const updated = [...current];
-      const last = updated[updated.length - 1];
+    setConfirmingAction(true);
+    setChatWarning(null);
 
-      if (last?.role === "assistant") {
-        updated[updated.length - 1] = {
-          ...last,
-          content: `${last.content}\n\n↩️ Action cancelled. Nothing was changed.`.trim(),
-        };
+    try {
+      const headers = await getAuthHeaders();
+      const response = await fetch("/api/ai/cancel-action", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          pendingActionId: pendingAction.pendingActionId,
+          sessionId: sessionIdRef.current,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "The proposal could not be cancelled.");
       }
 
-      return updated;
-    });
+      setPendingAction(null);
+      setMessages((current) => {
+        const updated = [...current];
+        const last = updated[updated.length - 1];
+
+        if (last?.role === "assistant") {
+          updated[updated.length - 1] = {
+            ...last,
+            content: `${last.content}\n\n↩️ Action cancelled. Nothing was changed.`.trim(),
+          };
+        }
+
+        return updated;
+      });
+    } catch (error) {
+      setChatWarning(
+        error instanceof Error
+          ? error.message
+          : "The proposal could not be cancelled.",
+      );
+    } finally {
+      setConfirmingAction(false);
+    }
   }
 
   async function loadConversations() {
@@ -773,12 +803,14 @@ const response = await fetch(
 
         if (
           event.type === "confirmation" &&
+          typeof event.pendingActionId === "string" &&
           typeof event.action === "string" &&
           event.args &&
           typeof event.args === "object" &&
           !Array.isArray(event.args)
         ) {
           setPendingAction({
+            pendingActionId: event.pendingActionId,
             action: event.action,
             args: event.args as Record<string, unknown>,
           });

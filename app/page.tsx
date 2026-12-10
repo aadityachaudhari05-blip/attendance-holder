@@ -176,7 +176,7 @@ export default function Home() {
             <a href="#features" className="hidden text-sm text-white/70 transition hover:text-[#e6bd70] sm:block">
               Features
             </a>
-            <a href="/about" className="hidden text-sm text-white/70 transition hover:text-[#e6bd70] sm:block">
+            <a href="/about" className="text-sm text-white/70 transition hover:text-[#e6bd70]">
               About
             </a>
             {managerReady ? (
