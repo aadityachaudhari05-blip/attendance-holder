@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { CURRENT_PASSWORD_POLICY_VERSION } from "@/lib/password-policy";
 
 const BUCKET = "manager-avatars";
 const MAX_SIZE = 5 * 1024 * 1024;
@@ -31,12 +32,19 @@ async function authenticate(request: NextRequest) {
 
   const { data: manager, error: managerError } = await supabaseAdmin
     .from("manager_accounts")
-    .select("avatar_url")
+    .select("avatar_url, password_policy_version")
     .eq("auth_user_id", user.id)
     .maybeSingle();
 
   if (managerError || !manager) {
     return { error: "Manager profile not found.", status: 404 };
+  }
+
+  if (manager.password_policy_version !== CURRENT_PASSWORD_POLICY_VERSION) {
+    return {
+      error: "Please update your password to continue.",
+      status: 403,
+    };
   }
 
   return { user, manager };

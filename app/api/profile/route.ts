@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { CURRENT_PASSWORD_POLICY_VERSION } from "@/lib/password-policy";
 
 async function getManager(request: NextRequest) {
   const authorization = request.headers.get("authorization");
@@ -23,6 +24,23 @@ async function getManager(request: NextRequest) {
     return {
       error: "Your session is invalid or expired. Please log in again.",
       status: 401 as const,
+    };
+  }
+
+  const { data: manager, error: managerError } = await supabaseAdmin
+    .from("manager_accounts")
+    .select("password_policy_version")
+    .eq("auth_user_id", user.id)
+    .maybeSingle();
+
+  if (managerError || !manager) {
+    return { error: "Manager profile not found.", status: 404 as const };
+  }
+
+  if (manager.password_policy_version !== CURRENT_PASSWORD_POLICY_VERSION) {
+    return {
+      error: "Please update your password to continue.",
+      status: 403 as const,
     };
   }
 

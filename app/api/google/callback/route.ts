@@ -4,6 +4,7 @@ import { google } from "googleapis";
 import { getGoogleOAuthClient } from "@/lib/google/oauth";
 import { encryptGoogleToken } from "@/lib/google/token-encryption";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { CURRENT_PASSWORD_POLICY_VERSION } from "@/lib/password-policy";
 
 
 export async function GET(request: Request) {
@@ -36,6 +37,20 @@ export async function GET(request: Request) {
       new Date(savedState.expires_at).getTime() < Date.now()
     ) {
       throw new Error("Google authentication expired. Please try again.");
+    }
+
+    const { data: manager, error: managerError } = await supabaseAdmin
+      .from("manager_accounts")
+      .select("password_policy_version")
+      .eq("auth_user_id", savedState.user_id)
+      .maybeSingle();
+
+    if (
+      managerError ||
+      !manager ||
+      manager.password_policy_version !== CURRENT_PASSWORD_POLICY_VERSION
+    ) {
+      throw new Error("Please update your manager password before connecting Google.");
     }
 
     await supabaseAdmin

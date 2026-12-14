@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { CURRENT_PASSWORD_POLICY_VERSION } from "@/lib/password-policy";
 
 export async function GET(request: NextRequest) {
   try {
@@ -45,7 +46,7 @@ export async function GET(request: NextRequest) {
 
     const { data: manager, error: managerError } = await supabaseAdmin
       .from("manager_accounts")
-      .select("id")
+      .select("id, password_policy_version")
       .eq("auth_user_id", user.id)
       .maybeSingle();
 
@@ -53,6 +54,13 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(
         { error: "Manager profile not found." },
         { status: 404 }
+      );
+    }
+
+    if (manager.password_policy_version !== CURRENT_PASSWORD_POLICY_VERSION) {
+      return NextResponse.json(
+        { error: "Please update your password to continue." },
+        { status: 403 }
       );
     }
 

@@ -18,6 +18,21 @@ export default function SignupPage() {
     event.preventDefault();
     setMessage("");
 
+    if (password.length < 6) {
+      setMessage("Your password must be at least 6 characters long.");
+      return;
+    }
+
+    if (/\s/.test(password)) {
+      setMessage("Your password must not contain spaces.");
+      return;
+    }
+
+    if (!/[^a-zA-Z0-9]/.test(password)) {
+      setMessage("Your password must contain at least one special character.");
+      return;
+    }
+
     if (password !== confirmPassword) {
       setMessage("Your passwords do not match.");
       return;
@@ -142,12 +157,12 @@ export default function SignupPage() {
             <input
               type="password"
               required
-              minLength={8}
+              minLength={6}
               autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none focus:border-emerald-400"
-              placeholder="At least 8 characters"
+              placeholder="At least 6 characters and one special character"
             />
 
             <label className="mt-5 block text-sm font-semibold">
@@ -156,7 +171,7 @@ export default function SignupPage() {
             <input
               type="password"
               required
-              minLength={8}
+              minLength={6}
               autoComplete="new-password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}

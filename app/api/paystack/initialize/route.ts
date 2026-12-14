@@ -10,6 +10,30 @@ export async function POST(request: Request) {
   try {
     const { normalizedEmail } = await verifyCompanyManager(request);
 
+    // Prevent purchasing another membership while Premium is active.
+    const { data: entitlement, error: entitlementError } = await supabaseAdmin
+      .from("holdy_entitlements")
+      .select("premium_expires_at")
+      .eq("normalized_email", normalizedEmail)
+      .maybeSingle();
+
+    if (entitlementError) {
+      throw new Error("Could not verify your Premium membership.");
+    }
+
+    if (
+      entitlement?.premium_expires_at &&
+      new Date(entitlement.premium_expires_at).getTime() > Date.now()
+    ) {
+      return NextResponse.json(
+        {
+          error: "Your Holdy Premium membership is already active.",
+          premiumExpiresAt: entitlement.premium_expires_at,
+        },
+        { status: 409 },
+      );
+    }
+
     const secretKey = process.env.PAYSTACK_SECRET_KEY;
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
 

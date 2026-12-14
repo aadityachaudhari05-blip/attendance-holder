@@ -1,7 +1,9 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import AccountSessionRecorder from "@/components/account-session-recorder";
+import ManagerPasswordPolicyGate from "@/components/manager-password-policy-gate";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -73,7 +75,17 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           }}
         />
         <AccountSessionRecorder />
-        {children}
+        <Suspense
+          fallback={
+            <main className="min-h-screen flex items-center justify-center bg-slate-50">
+              Securing your account...
+            </main>
+          }
+        >
+          <ManagerPasswordPolicyGate>
+            {children}
+          </ManagerPasswordPolicyGate>
+        </Suspense>
       </body>
     </html>
   );

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { randomBytes, createHash, randomUUID } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendVerificationEmail } from "@/lib/mailer";
+import { CURRENT_PASSWORD_POLICY_VERSION } from "@/lib/password-policy";
 
 
 export async function POST(request: NextRequest) {
@@ -53,9 +54,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (password.length < 8) {
+    if (password.length < 6) {
       return NextResponse.json(
-        { error: "Password must contain at least 8 characters." },
+        { error: "Password must contain at least 6 characters." },
+        { status: 400 }
+      );
+    }
+
+    if (/\s/.test(password)) {
+      return NextResponse.json(
+        { error: "Password must not contain spaces." },
+        { status: 400 }
+      );
+    }
+
+    if (!/[^a-zA-Z0-9]/.test(password)) {
+      return NextResponse.json(
+        { error: "Password must contain at least one special character." },
         { status: 400 }
       );
     }
@@ -93,6 +108,7 @@ export async function POST(request: NextRequest) {
           contact_email: email,
           age,
           username,
+          password_policy_version: CURRENT_PASSWORD_POLICY_VERSION,
         })
         .select("id")
         .single();

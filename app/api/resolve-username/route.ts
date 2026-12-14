@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
       typeof username !== "string" ||
       typeof password !== "string" ||
       username.trim().length < 6 ||
-      password.length < 8
+      password.length < 6
     ) {
       return NextResponse.json(
         { error: "Invalid username or password." },

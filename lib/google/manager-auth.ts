@@ -1,5 +1,6 @@
 import "server-only";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { CURRENT_PASSWORD_POLICY_VERSION } from "@/lib/password-policy";
 
 export async function verifyCompanyManager(request: Request) {
   const authorization = request.headers.get("authorization");
@@ -26,12 +27,16 @@ export async function verifyCompanyManager(request: Request) {
   // Resolve the real, verified email shared by all usernames.
   const { data: managerAccount, error: managerError } = await supabaseAdmin
     .from("manager_accounts")
-    .select("auth_user_id, normalized_email, email_verified_at")
+    .select("auth_user_id, normalized_email, email_verified_at, password_policy_version")
     .eq("auth_user_id", user.id)
     .maybeSingle();
 
   if (managerError || !managerAccount) {
     throw new Error("Your manager account could not be found.");
+  }
+
+  if (managerAccount.password_policy_version !== CURRENT_PASSWORD_POLICY_VERSION) {
+    throw new Error("PASSWORD_UPDATE_REQUIRED");
   }
 
   if (!managerAccount.email_verified_at || !managerAccount.normalized_email) {
