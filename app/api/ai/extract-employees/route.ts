@@ -10,7 +10,7 @@ export async function POST(request: Request) {
   try {
     const { normalizedEmail } = await verifyCompanyManager(request);
 
-    const apiKey = process.env.GROQ_API_KEY;
+    const apiKey = process.env.NUMES_API_KEY;
 
     if (!apiKey) {
       return NextResponse.json(
@@ -83,8 +83,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const groqResponse = await fetch(
-      "https://api.groq.com/openai/v1/chat/completions",
+    const numesResponse = await fetch(
+      "https://api.numes.ai/api/v1/chat/completions",
       {
         method: "POST",
         headers: {
@@ -92,7 +92,7 @@ export async function POST(request: Request) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: "openai/gpt-oss-20b",
+          model: "deepseek/deepseek-v4.1-flash:free",
           messages: [
             {
               role: "system",
@@ -106,18 +106,19 @@ export async function POST(request: Request) {
           ],
           temperature: 0.1,
           max_tokens: 2048,
+          provider: { allow_fallbacks: true },
           response_format: { type: "json_object" },
         }),
       }
     );
 
-    if (!groqResponse.ok) {
-      const errorText = await groqResponse.text();
-      console.error("Groq extraction error:", errorText);
+    if (!numesResponse.ok) {
+      const errorText = await numesResponse.text();
+      console.error("Numes extraction error:", errorText);
       throw new Error("The name extraction service is unavailable.");
     }
 
-    const result = await groqResponse.json();
+    const result = await numesResponse.json();
     const content = result.choices?.[0]?.message?.content;
 
     if (typeof content !== "string" || !content.trim()) {

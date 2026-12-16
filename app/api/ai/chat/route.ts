@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { generateHoldyImage } from "@/lib/ai/gemini-image-generation";
 import { NextResponse } from "next/server";
 import { verifyCompanyManager } from "@/lib/google/manager-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -8,16 +10,16 @@ import {
 } from "@/lib/ai/attendance-tools";
 import { ATTENDANCE_HOLDER_WEBSITE_KNOWLEDGE } from "@/lib/ai/website-knowledge";
 
-const MODEL = "openai/gpt-oss-20b";
+const MODEL = "deepseek/deepseek-v4.1-flash:free";
+const NUMES_URL = "https://api.numes.ai/api/v1/chat/completions";
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS = 2048;
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 
 type ChatMessage = {
   role: "user" | "assistant";
   content: string;
+  imagePath?: string;
 };
-
 type ToolCall = {
   id: string;
   function: {
@@ -26,17 +28,18 @@ type ToolCall = {
   };
 };
 
-async function callGroq(
+async function callNumes(
   apiKey: string,
   messages: Record<string, unknown>[],
   model: string = MODEL,
   reasoningEffort: "low" | "medium" | "high" = "low",
+  sessionId?: string,
 ) {
   let lastError: unknown;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const response = await fetch(GROQ_URL, {
+      const response = await fetch(NUMES_URL, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${apiKey}`,
@@ -45,26 +48,30 @@ async function callGroq(
         body: JSON.stringify({
           model,
           messages,
+          ...(sessionId ? { session_id: sessionId } : {}),
           tools: attendanceToolDeclarations.map((tool) => ({
             type: "function",
             function: tool,
           })),
           tool_choice: "auto",
           parallel_tool_calls: false,
-          max_completion_tokens: MAX_OUTPUT_TOKENS,
+          max_tokens: MAX_OUTPUT_TOKENS,
           reasoning_effort: reasoningEffort,
+          provider: {
+            allow_fallbacks: true,
+          },
         }),
       });
 
       if (!response.ok) {
         const details = await response.text();
         const error = new Error(
-          `Groq API returned ${response.status}: ${details}`,
+          `Numes API returned ${response.status}: ${details.slice(0, 1200)}`,
         );
 
         if (
           attempt < 2 &&
-          [500, 502, 503, 504].includes(response.status)
+          [408, 429, 500, 502, 503, 504].includes(response.status)
         ) {
           lastError = error;
           await new Promise((resolve) =>
@@ -76,15 +83,22 @@ async function callGroq(
         throw error;
       }
 
-      return await response.json();
+      const result = await response.json();
+
+      if (result?.error) {
+        throw new Error(
+          `Numes API error: ${JSON.stringify(result.error).slice(0, 1200)}`,
+        );
+      }
+
+      return result;
     } catch (error) {
       lastError = error;
-
       const message =
         error instanceof Error ? error.message : String(error);
 
       const temporary =
-        /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|network error|socket hang up/i.test(
+        /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|network error|socket hang up|aborted/i.test(
           message,
         );
 
@@ -96,11 +110,10 @@ async function callGroq(
     }
   }
 
-  throw lastError ?? new Error("Groq request failed.");
+  throw lastError ?? new Error("Numes request failed.");
 }
 
-
-async function analyzeImageWithOpenRouter(
+async function analyzeImageWithGemini(
   apiKey: string,
   imageDataUrl: string,
   userPrompt: string,
@@ -113,90 +126,88 @@ async function analyzeImageWithOpenRouter(
     throw new Error("The attached image has an unsupported format.");
   }
 
+  const [, mimeType, imageBase64] = match;
+
+  const prompt = [
+    "You are Holdy Vision AI, an expert image-understanding and mathematical OCR assistant.",
+    "Analyze the attached image carefully and accurately.",
+    "The user's instruction is included below.",
+    "",
+    "MATHEMATICS AND EDUCATIONAL QUESTIONS:",
+    "If the image contains a maths question, first transcribe the complete question exactly as shown.",
+    "Preserve mathematical notation, including fractions, decimals, percentages, exponents, roots, brackets, equations, inequalities, subscripts, superscripts, and mathematical symbols.",
+    "Represent fractions clearly using parentheses or numerator/denominator notation when necessary.",
+    "Distinguish carefully between similar characters such as 1 and l, 0 and O, x and multiplication signs, minus signs and fraction bars.",
+    "Read every visible question number, instruction, option, unit, and diagram label.",
+    "Describe diagrams, geometric shapes, angles, graphs, axes, plotted points, tables, and their labels accurately.",
+    "If handwriting or a symbol is unclear, explicitly mark it as [unclear] rather than guessing.",
+    "Do not silently correct or change the original question.",
+    "Do not solve the maths unless the user's instruction explicitly asks you to solve it.",
+    "",
+    "GENERAL IMAGE UNDERSTANDING:",
+    "For other images, describe visible information accurately.",
+    "Read text and names only when legible.",
+    "Never guess unclear names, numbers, or details. Clearly state uncertainty.",
+    "Return a useful, detailed but concise analysis for another AI assistant.",
+    "Do not perform actions, call tools, or claim to change any data.",
+    "",
+    "USER'S INSTRUCTION:",
+    userPrompt,
+  ].join("\n");
+
   const response = await fetch(
-    "https://openrouter.ai/api/v1/chat/completions",
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
     {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
       },
       body: JSON.stringify({
-        model: "nvidia/nemotron-3.5-super-vl:free",
-        temperature: 0.2,
-        max_tokens: 1200,
-        messages: [
+        contents: [
           {
             role: "user",
-            content: [
+            parts: [
+              { text: prompt },
               {
-                type: "text",
-                text: [
-                  "You are Holdy Vision AI, an expert image-understanding and mathematical OCR assistant.",
-                  "Analyze the attached image carefully and accurately.",
-                  "The user's instruction is included below.",
-                  "",
-                  "MATHEMATICS AND EDUCATIONAL QUESTIONS:",
-                  "If the image contains a maths question, first transcribe the complete question exactly as shown.",
-                  "Preserve mathematical notation, including fractions, decimals, percentages, exponents, roots, brackets, equations, inequalities, subscripts, superscripts, and mathematical symbols.",
-                  "Represent fractions clearly using parentheses or numerator/denominator notation when necessary.",
-                  "Distinguish carefully between similar characters such as 1 and l, 0 and O, x and multiplication signs, minus signs and fraction bars.",
-                  "Read every visible question number, instruction, option, unit, and diagram label.",
-                  "Describe diagrams, geometric shapes, angles, graphs, axes, plotted points, tables, and their labels accurately.",
-                  "If handwriting or a symbol is unclear, explicitly mark it as [unclear] rather than guessing.",
-                  "Do not silently correct or change the original question.",
-                  "Do not solve the maths unless the user's instruction explicitly asks you to solve it.",
-                  "",
-                  "GENERAL IMAGE UNDERSTANDING:",
-                  "For other images, describe visible information accurately.",
-                  "Read text and names only when legible.",
-                  "Never guess unclear names, numbers, or details. Clearly state uncertainty.",
-                  "Return a useful, detailed but concise analysis for another AI assistant.",
-                  "Do not perform actions, call tools, or claim to change any data.",
-                  "",
-                  "USER'S INSTRUCTION:",
-                  userPrompt,
-                ].join("\n"),
-              },
-              {
-                type: "image_url",
-                image_url: {
-                  url: imageDataUrl,
+                inlineData: {
+                  mimeType,
+                  data: imageBase64,
                 },
               },
             ],
           },
         ],
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 1200,
+        },
       }),
+      signal: AbortSignal.timeout(60000),
     },
   );
 
   if (!response.ok) {
     const details = await response.text();
     throw new Error(
-      `OpenRouter Vision API returned ${response.status}: ${details.slice(0, 800)}`,
+      `Gemini Vision API returned ${response.status}: ${details.slice(0, 800)}`,
     );
   }
 
   const result = await response.json();
-  const content = result.choices?.[0]?.message?.content;
 
-  const outputText =
-    typeof content === "string"
-      ? content.trim()
-      : Array.isArray(content)
-        ? content
-            .filter(
-              (part: { type?: string; text?: string }) =>
-                part.type === "text" && typeof part.text === "string",
-            )
-            .map((part: { text: string }) => part.text)
-            .join("\n")
-            .trim()
-        : "";
+  const outputText = (
+    result.candidates?.[0]?.content?.parts ?? []
+  )
+    .filter(
+      (part: { text?: string }) => typeof part.text === "string",
+    )
+    .map((part: { text: string }) => part.text)
+    .join("\n")
+    .trim();
 
   if (!outputText) {
-    throw new Error("OpenRouter Vision returned an empty image analysis.");
+    throw new Error("Gemini Vision returned an empty image analysis.");
   }
 
   return outputText;
@@ -206,9 +217,9 @@ export async function POST(request: Request) {
   try {
     const { user, company, normalizedEmail } = await verifyCompanyManager(request);
 
-    const apiKey = process.env.GROQ_API_KEY;
+    const numesApiKey = process.env.NUMES_API_KEY;
 
-    if (!apiKey) {
+    if (!numesApiKey) {
       return NextResponse.json(
         { error: "Holdy AI is not configured yet." },
         { status: 503 },
@@ -260,9 +271,17 @@ export async function POST(request: Request) {
         throw new Error("Invalid message.");
       }
 
+      const imagePath =
+        typeof message.imagePath === "string" &&
+        message.imagePath.startsWith(`${company.id}/${user.id}/`) &&
+        !message.imagePath.includes("..")
+          ? message.imagePath
+          : undefined;
+
       return {
         role: message.role,
         content: message.content.trim(),
+        ...(imagePath ? { imagePath } : {}),
       };
     });
 
@@ -520,21 +539,69 @@ Be a dependable business assistant. Understand the task, use the right capabilit
         const startedAt = performance.now();
 
         try {
-          let requestMessages: Record<string, unknown>[] = validMessages.map(
-            (message) => ({ ...message }),
-          );
+          let answer = "";
+          let exportRequested = false;
+          let generatedImagePath: string | undefined;
+          let generatedImageUrl: string | undefined;
 
-          if (imageDataUrl) {
-            const openRouterApiKey = process.env.OPENROUTER_API_KEY;
+          const latestUserMessage = validMessages[validMessages.length - 1];
+          const userPrompt = latestUserMessage.content;
 
-            if (!openRouterApiKey) {
-              throw new Error("Holdy Vision AI is not configured. Please add the OpenRouter API key.");
+          const wantsAttendanceChart =
+            /\b(attendance|present|absent|late|leave)\b[\s\S]{0,80}\b(chart|graph|plot)\b|\b(chart|graph|plot)\b[\s\S]{0,80}\b(attendance|present|absent|late|leave)\b/i.test(userPrompt);
+
+          const wantsCreativeImage =
+            !imageDataUrl &&
+            !wantsAttendanceChart &&
+            (
+              /\b(generate|create|make|draw|paint|illustrate|sketch)\b[\s\S]{0,100}\b(image|picture|illustration|drawing|sketch|artwork|art|logo)\b/i.test(userPrompt) ||
+              /\b(draw|paint|illustrate|sketch)\b[\s\S]{0,80}\b(a|an|the)\b/i.test(userPrompt) ||
+              /\b(image|picture|illustration|drawing|sketch|artwork|logo)\b[\s\S]{0,60}\b(of|showing|depicting)\b/i.test(userPrompt)
+            );
+
+          if (wantsCreativeImage) {
+            const imageBuffer = await generateHoldyImage(userPrompt);
+            generatedImagePath = `${company.id}/${user.id}/${randomUUID()}.png`;
+
+            const { error: uploadError } = await supabaseAdmin.storage
+              .from("holdy-generated-images")
+              .upload(generatedImagePath, imageBuffer, {
+                contentType: "image/png",
+                upsert: false,
+                cacheControl: "3600",
+              });
+
+            if (uploadError) {
+              console.error("Holdy image upload failed:", uploadError.message);
+              throw new Error("Holdy could not save the generated image.");
             }
 
-            const latestUserMessage = validMessages[validMessages.length - 1];
+            const { data: signedImage, error: signedError } =
+              await supabaseAdmin.storage
+                .from("holdy-generated-images")
+                .createSignedUrl(generatedImagePath, 3600);
 
-            const imageAnalysis = await analyzeImageWithOpenRouter(
-              openRouterApiKey,
+            if (signedError || !signedImage?.signedUrl) {
+              console.error("Holdy image signing failed:", signedError?.message);
+              throw new Error("Holdy could not prepare the generated image for display.");
+            }
+
+            generatedImageUrl = signedImage.signedUrl;
+            answer = "Here's the image you requested.";
+          } else {
+            let requestMessages: Record<string, unknown>[] = validMessages.map(
+              (message) => ({ ...message }),
+            );
+
+          if (imageDataUrl) {
+            const geminiApiKey = process.env.GEMINI_API_KEY;
+
+            if (!geminiApiKey) {
+              throw new Error("Holdy Vision AI is not configured. Please configure the Gemini API key.");
+            }
+
+            const imageAnalysis = await analyzeImageWithGemini(
+              geminiApiKey,
               imageDataUrl,
               latestUserMessage.content,
             );
@@ -543,13 +610,13 @@ Be a dependable business assistant. Understand the task, use the right capabilit
               role: "user",
               content:
                 latestUserMessage.content +
-                "\n\nImage analysis from Holdy Vision AI:\n" +
+                "\n\nImage analysis from Holdy Vision AI (Gemini):\n" +
                 imageAnalysis,
             };
           }
 
-          // Groq always handles conversation, reasoning and attendance tools.
-          // It receives image analysis text, never the original image.
+          // Numes handles conversation, reasoning and attendance tools.
+          // Gemini image analysis is passed as text, never as the original image.
           const selectedModel = MODEL;
 
           const history: Record<string, unknown>[] = [
@@ -557,16 +624,22 @@ Be a dependable business assistant. Understand the task, use the right capabilit
             ...requestMessages,
           ];
 
-          let completion = await callGroq(apiKey, history, selectedModel, reasoningEffort);
-          let answer = "";
-          let exportRequested = false;
+          const numesSessionId = randomUUID();
+
+          let completion = await callNumes(
+            numesApiKey!,
+            history,
+            selectedModel,
+            reasoningEffort,
+            numesSessionId,
+          );
 
           for (let round = 0; round < 5; round++) {
             const assistantMessage =
               completion.choices?.[0]?.message;
 
             if (!assistantMessage) {
-              throw new Error("Groq returned an invalid response.");
+              throw new Error("Numes returned an invalid response.");
             }
 
             const toolCalls: ToolCall[] =
@@ -584,6 +657,11 @@ Be a dependable business assistant. Understand the task, use the right capabilit
               role: "assistant",
               content: assistantMessage.content ?? null,
               tool_calls: toolCalls,
+              ...(assistantMessage.reasoning_details
+                ? { reasoning_details: assistantMessage.reasoning_details }
+                : assistantMessage.reasoning
+                  ? { reasoning: assistantMessage.reasoning }
+                  : {}),
             });
 
             const readOnlyTools = [
@@ -733,8 +811,16 @@ Be a dependable business assistant. Understand the task, use the right capabilit
             history.push(...toolResults);
 
             if (round < 4) {
-              completion = await callGroq(apiKey, history, selectedModel, reasoningEffort);
+              completion = await callNumes(
+                numesApiKey!,
+                history,
+                selectedModel,
+                reasoningEffort,
+                numesSessionId,
+              );
             }
+          }
+
           }
 
           if (!answer.trim()) {
@@ -743,9 +829,21 @@ Be a dependable business assistant. Understand the task, use the right capabilit
 
           send({ type: "chunk", text: answer });
 
+          if (generatedImagePath && generatedImageUrl) {
+            send({
+              type: "generated_image",
+              imagePath: generatedImagePath,
+              imageUrl: generatedImageUrl,
+            });
+          }
+
           const savedMessages = [
             ...validMessages,
-            { role: "assistant" as const, content: answer },
+            {
+              role: "assistant" as const,
+              content: answer,
+              ...(generatedImagePath ? { imagePath: generatedImagePath } : {}),
+            },
           ];
 
           const firstUserMessage = savedMessages.find(
@@ -808,7 +906,7 @@ Be a dependable business assistant. Understand the task, use the right capabilit
           }
 
           console.info(
-            `[Holdy timing] Groq request and processing: ${Math.round(performance.now() - startedAt)}ms`,
+            `[Holdy timing] AI request and processing: ${Math.round(performance.now() - startedAt)}ms`,
           );
 
           send({
