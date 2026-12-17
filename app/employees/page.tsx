@@ -9,6 +9,9 @@ interface Employee {
   id: string;
   name: string;
   email: string | null;
+  shift_type: "day" | "night";
+  night_shift_start_time: string | null;
+  night_shift_end_time: string | null;
 }
 
 export default function EmployeesPage() {
@@ -17,8 +20,16 @@ export default function EmployeesPage() {
   const [companyName, setCompanyName] = useState("");
   const [companyId, setCompanyId] = useState("");
   const [companyCode, setCompanyCode] = useState("");
+  const [companyNightStart, setCompanyNightStart] = useState("20:00");
+  const [companyNightEnd, setCompanyNightEnd] = useState("05:00");
+  const [savingCompanySchedule, setSavingCompanySchedule] = useState(false);
+  const [savingShiftId, setSavingShiftId] = useState("");
   const [employeeName, setEmployeeName] = useState("");
   const [employeeEmail, setEmployeeEmail] = useState("");
+  const [editingEmployeeId, setEditingEmployeeId] = useState("");
+  const [editingEmployeeName, setEditingEmployeeName] = useState("");
+  const [editingEmployeeEmail, setEditingEmployeeEmail] = useState("");
+  const [savingEmployeeEdit, setSavingEmployeeEdit] = useState(false);
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [activeEmployeeIds, setActiveEmployeeIds] = useState<string[]>([]);
@@ -68,7 +79,7 @@ export default function EmployeesPage() {
 
       const { data: companies, error: companyError } = await supabase
         .from("companies")
-        .select("id, name, company_code")
+        .select("id, name, company_code, night_shift_start_time, night_shift_end_time")
         .eq("owner_id", user.id)
         .order("created_at", { ascending: false })
         .limit(1);
@@ -93,10 +104,12 @@ export default function EmployeesPage() {
       setCompanyName(company.name);
       setCompanyId(company.id);
       setCompanyCode(company.company_code);
+      setCompanyNightStart((company.night_shift_start_time || "20:00").slice(0, 5));
+      setCompanyNightEnd((company.night_shift_end_time || "05:00").slice(0, 5));
 
       const { data: employeeData, error: employeeError } = await supabase
         .from("employees")
-        .select("id, name, email")
+        .select("id, name, email, shift_type, night_shift_start_time, night_shift_end_time")
         .eq("company_id", company.id)
         .eq("is_active", true)
         .order("created_at", { ascending: true });
@@ -146,7 +159,12 @@ export default function EmployeesPage() {
     const name = employeeName.trim();
     const email = employeeEmail.trim().toLowerCase();
 
-    if (!name || !email || !companyId || adding) return;
+    if (!name || !companyId || adding) return;
+
+    if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+      alert("Please enter a valid email address or leave the email field blank.");
+      return;
+    }
 
     setAdding(true);
 
@@ -156,9 +174,9 @@ export default function EmployeesPage() {
         .insert({
           company_id: companyId,
           name,
-          email,
+          email: email || null,
         })
-        .select("id, name, email")
+        .select("id, name, email, shift_type, night_shift_start_time, night_shift_end_time")
         .single();
 
       if (error) {
@@ -171,6 +189,217 @@ export default function EmployeesPage() {
       setEmployeeEmail("");
     } finally {
       setAdding(false);
+    }
+  }
+
+
+  function startEditingEmployee(employee: Employee) {
+    setEditingEmployeeId(employee.id);
+    setEditingEmployeeName(employee.name);
+    setEditingEmployeeEmail(employee.email || "");
+  }
+
+  function cancelEditingEmployee() {
+    setEditingEmployeeId("");
+    setEditingEmployeeName("");
+    setEditingEmployeeEmail("");
+  }
+
+  async function saveEmployeeDetails(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const name = editingEmployeeName.trim();
+    const email = editingEmployeeEmail.trim().toLowerCase();
+
+    if (!editingEmployeeId || !companyId || !name || savingEmployeeEdit) return;
+
+    if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+      alert("Please enter a valid email address or leave the email field blank.");
+      return;
+    }
+
+    setSavingEmployeeEdit(true);
+
+    try {
+      const { data, error } = await supabase
+        .from("employees")
+        .update({
+          name,
+          email: email || null,
+        })
+        .eq("id", editingEmployeeId)
+        .eq("company_id", companyId)
+        .eq("is_active", true)
+        .select("id, name, email")
+        .single();
+
+      if (error) throw error;
+
+      setEmployees((current) =>
+        current.map((employee) =>
+          employee.id === editingEmployeeId
+            ? { ...employee, name: data.name, email: data.email }
+            : employee
+        )
+      );
+
+      cancelEditingEmployee();
+      alert("Employee details updated successfully.");
+    } catch (error) {
+      alert(
+        "Could not update employee details: " +
+          (error instanceof Error ? error.message : "Unknown error")
+      );
+    } finally {
+      setSavingEmployeeEdit(false);
+    }
+  }
+
+  async function saveCompanyNightSchedule(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (!companyId || savingCompanySchedule) return;
+
+    if (companyNightStart === companyNightEnd) {
+      alert("Night Shift start and end times must be different.");
+      return;
+    }
+
+    setSavingCompanySchedule(true);
+
+    try {
+      const { error } = await supabase
+        .from("companies")
+        .update({
+          night_shift_start_time: companyNightStart,
+          night_shift_end_time: companyNightEnd,
+        })
+        .eq("id", companyId);
+
+      if (error) throw error;
+
+      alert("Company Night Shift schedule saved.");
+    } catch (error) {
+      alert("Could not save the company schedule: " +
+        (error instanceof Error ? error.message : "Unknown error"));
+    } finally {
+      setSavingCompanySchedule(false);
+    }
+  }
+
+  async function changeEmployeeShift(
+    employee: Employee,
+    shiftType: "day" | "night"
+  ) {
+    if (savingShiftId || employee.shift_type === shiftType) return;
+
+    setSavingShiftId(employee.id);
+
+    try {
+      const { error } = await supabase
+        .from("employees")
+        .update({ shift_type: shiftType })
+        .eq("id", employee.id)
+        .eq("company_id", companyId);
+
+      if (error) throw error;
+
+      setEmployees((current) =>
+        current.map((item) =>
+          item.id === employee.id ? { ...item, shift_type: shiftType } : item
+        )
+      );
+    } catch (error) {
+      alert("Could not change employee shift: " +
+        (error instanceof Error ? error.message : "Unknown error"));
+    } finally {
+      setSavingShiftId("");
+    }
+  }
+
+  function updateEmployeeScheduleDraft(
+    employeeId: string,
+    field: "night_shift_start_time" | "night_shift_end_time",
+    value: string
+  ) {
+    setEmployees((current) =>
+      current.map((item) =>
+        item.id === employeeId ? { ...item, [field]: value } : item
+      )
+    );
+  }
+
+  async function saveEmployeeNightSchedule(employee: Employee) {
+    if (savingShiftId) return;
+
+    const start = employee.night_shift_start_time || companyNightStart;
+    const end = employee.night_shift_end_time || companyNightEnd;
+
+    if (!start || !end || start === end) {
+      alert("Choose different Night Shift start and end times.");
+      return;
+    }
+
+    setSavingShiftId(employee.id);
+
+    try {
+      const { error } = await supabase
+        .from("employees")
+        .update({
+          night_shift_start_time: start,
+          night_shift_end_time: end,
+        })
+        .eq("id", employee.id)
+        .eq("company_id", companyId);
+
+      if (error) throw error;
+
+      setEmployees((current) =>
+        current.map((item) =>
+          item.id === employee.id
+            ? { ...item, night_shift_start_time: start, night_shift_end_time: end }
+            : item
+        )
+      );
+
+      alert("Individual Night Shift schedule saved.");
+    } catch (error) {
+      alert("Could not save the employee schedule: " +
+        (error instanceof Error ? error.message : "Unknown error"));
+    } finally {
+      setSavingShiftId("");
+    }
+  }
+
+  async function resetEmployeeNightSchedule(employee: Employee) {
+    if (savingShiftId) return;
+
+    setSavingShiftId(employee.id);
+
+    try {
+      const { error } = await supabase
+        .from("employees")
+        .update({
+          night_shift_start_time: null,
+          night_shift_end_time: null,
+        })
+        .eq("id", employee.id)
+        .eq("company_id", companyId);
+
+      if (error) throw error;
+
+      setEmployees((current) =>
+        current.map((item) =>
+          item.id === employee.id
+            ? { ...item, night_shift_start_time: null, night_shift_end_time: null }
+            : item
+        )
+      );
+    } catch (error) {
+      alert("Could not reset the employee schedule: " +
+        (error instanceof Error ? error.message : "Unknown error"));
+    } finally {
+      setSavingShiftId("");
     }
   }
 
@@ -286,7 +515,10 @@ export default function EmployeesPage() {
     );
   }
 
-  async function exportAttendance(destination: "calc" | "excel" | "google") {
+  async function exportAttendance(
+    destination: "calc" | "excel" | "google",
+    shiftType?: "day" | "night"
+  ) {
     if (!companyId || exporting) return;
 
     setExporting(true);
@@ -349,6 +581,7 @@ export default function EmployeesPage() {
         attendance_date: string;
         arrival_time: string;
         status: string;
+        shift_type: "day" | "night";
       }[] = [];
 
       let offset = 0;
@@ -357,7 +590,7 @@ export default function EmployeesPage() {
       while (true) {
         const { data, error } = await supabase
           .from("attendance")
-          .select("employee_id, attendance_date, arrival_time, status")
+          .select("employee_id, attendance_date, arrival_time, status, shift_type")
           .eq("company_id", companyId)
           .order("attendance_date", { ascending: false })
           .order("arrival_time", { ascending: true })
@@ -388,9 +621,13 @@ export default function EmployeesPage() {
         return '"' + text.replace(/"/g, '""') + '"';
       };
 
+      const exportedRecords = shiftType
+        ? allRecords.filter((record) => record.shift_type === shiftType)
+        : allRecords;
+
       const rows = [
         ["Employee Name", "Attendance Date", "Arrival Time", "Status"],
-        ...allRecords.map((record) => [
+        ...exportedRecords.map((record) => [
           employeeNames.get(record.employee_id) ?? "Employee no longer registered",
           record.attendance_date,
           record.arrival_time,
@@ -414,14 +651,15 @@ export default function EmployeesPage() {
         .toLowerCase();
 
       link.href = url;
-      link.download = `attendance-holder-${safeCompanyName || "company"}-${new Date().toISOString().slice(0, 10)}.csv`;
+      const shiftFileName = shiftType ? `-${shiftType}-shift` : "";
+      link.download = `attendance-holder-${safeCompanyName || "company"}${shiftFileName}-${new Date().toISOString().slice(0, 10)}.csv`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
 
       alert(
-        `Your attendance CSV has been downloaded. Open it with ${destination === "calc" ? "LibreOffice Calc" : "Microsoft Excel"}.`
+        `${shiftType ? (shiftType === "night" ? "Night Shift" : "Day Shift") : "All"} attendance CSV downloaded (${exportedRecords.length} records). Open it with ${destination === "calc" ? "LibreOffice Calc" : "Microsoft Excel"}.`
       );
 
       setExportMenuOpen(false);
@@ -639,6 +877,55 @@ export default function EmployeesPage() {
           </div>
         ) : (
           <>
+
+            <form
+              onSubmit={saveCompanyNightSchedule}
+              className="mt-8 rounded-3xl border border-indigo-400/30 bg-indigo-950/30 p-6 sm:p-8"
+            >
+              <div className="flex items-center gap-3">
+                <span className="text-2xl">🌙</span>
+                <div>
+                  <h2 className="text-xl font-bold text-indigo-200">
+                    Company Night Shift Schedule
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-400">
+                    Default hours inherited by Night Shift employees unless you set individual hours.
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-6 grid gap-4 sm:grid-cols-2">
+                <label className="text-sm font-semibold text-slate-200">
+                  Night Shift starts
+                  <input
+                    type="time"
+                    value={companyNightStart}
+                    onChange={(event) => setCompanyNightStart(event.target.value)}
+                    required
+                    className="mt-2 block w-full rounded-xl border border-indigo-400/30 bg-slate-950 px-4 py-3 text-white"
+                  />
+                </label>
+                <label className="text-sm font-semibold text-slate-200">
+                  Night Shift ends
+                  <input
+                    type="time"
+                    value={companyNightEnd}
+                    onChange={(event) => setCompanyNightEnd(event.target.value)}
+                    required
+                    className="mt-2 block w-full rounded-xl border border-indigo-400/30 bg-slate-950 px-4 py-3 text-white"
+                  />
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingCompanySchedule}
+                className="mt-5 rounded-xl bg-indigo-300 px-5 py-3 font-bold text-slate-950 hover:bg-indigo-200 disabled:opacity-60"
+              >
+                {savingCompanySchedule ? "Saving..." : "Save Company Night Shift Hours"}
+              </button>
+            </form>
+
             <form
               onSubmit={addEmployee}
               className="mt-8 rounded-3xl border border-slate-800 bg-slate-900 p-6 sm:p-8"
@@ -681,9 +968,12 @@ export default function EmployeesPage() {
                 onChange={(event) => setEmployeeEmail(event.target.value)}
                 placeholder="e.g. employee@example.com"
                 maxLength={254}
-                required
                 className="mt-3 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 outline-none placeholder:text-slate-600 focus:border-emerald-400"
               />
+
+              <p className="mt-2 text-xs text-slate-500">
+                Optional — leave blank if the employee does not have an email address.
+              </p>
 
               <button
                 type="submit"
@@ -739,11 +1029,27 @@ export default function EmployeesPage() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => exportAttendance("calc", "day")}
+                      disabled={exporting}
+                      className="block w-full border-t border-slate-800 px-4 py-3 text-left hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      ☀️ Download Day Shift CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => exportAttendance("calc", "night")}
+                      disabled={exporting}
+                      className="block w-full border-t border-slate-800 px-4 py-3 text-left hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      🌙 Download Night Shift CSV
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => exportAttendance("excel")}
                       disabled={exporting}
                       className="block w-full border-t border-slate-800 px-4 py-3 text-left hover:bg-slate-800 disabled:opacity-60"
                     >
-                      Microsoft Excel
+                      Microsoft Excel — All Attendance
                     </button>
                     <button
                       type="button"
@@ -804,13 +1110,176 @@ export default function EmployeesPage() {
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => removeEmployee(employee.id)}
-                          className="shrink-0 rounded-lg border border-red-500/30 px-3 py-2 text-sm text-red-300 hover:bg-red-500/10"
+                        <div className="flex shrink-0 flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => startEditingEmployee(employee)}
+                            className="rounded-lg border border-emerald-400/30 px-3 py-2 text-sm text-emerald-300 hover:bg-emerald-400/10"
+                          >
+                            Edit
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => removeEmployee(employee.id)}
+                            className="rounded-lg border border-red-500/30 px-3 py-2 text-sm text-red-300 hover:bg-red-500/10"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+
+
+                      {editingEmployeeId === employee.id && (
+                        <form
+                          onSubmit={saveEmployeeDetails}
+                          className="mt-4 rounded-xl border border-emerald-400/30 bg-slate-950/70 p-4"
                         >
-                          Remove
-                        </button>
+                          <h3 className="font-bold text-emerald-300">
+                            Edit employee details
+                          </h3>
+
+                          <label className="mt-3 block text-sm font-semibold">
+                            Employee full name
+                            <input
+                              value={editingEmployeeName}
+                              onChange={(event) => setEditingEmployeeName(event.target.value)}
+                              maxLength={100}
+                              required
+                              className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                            />
+                          </label>
+
+                          <label className="mt-3 block text-sm font-semibold">
+                            Employee email address (optional)
+                            <input
+                              type="email"
+                              value={editingEmployeeEmail}
+                              onChange={(event) => setEditingEmployeeEmail(event.target.value)}
+                              maxLength={254}
+                              placeholder="Leave blank if unavailable"
+                              className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                            />
+                          </label>
+
+                          <div className="mt-4 flex flex-wrap gap-2">
+                            <button
+                              type="submit"
+                              disabled={savingEmployeeEdit}
+                              className="rounded-lg bg-emerald-400 px-4 py-2 text-sm font-bold text-slate-950 disabled:opacity-60"
+                            >
+                              {savingEmployeeEdit ? "Saving..." : "Save changes"}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={cancelEditingEmployee}
+                              disabled={savingEmployeeEdit}
+                              className="rounded-lg border border-slate-600 px-4 py-2 text-sm text-slate-300"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      <div className="mt-4 rounded-xl border border-slate-700 bg-slate-950/70 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-bold">Employee Shift</p>
+                            <p className={`mt-1 text-xs font-semibold ${
+                              employee.shift_type === "night"
+                                ? "text-indigo-300"
+                                : "text-emerald-300"
+                            }`}>
+                              {employee.shift_type === "night" ? "🌙 Night Shift" : "☀️ Day Shift"}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              changeEmployeeShift(
+                                employee,
+                                employee.shift_type === "night" ? "day" : "night"
+                              )
+                            }
+                            disabled={savingShiftId === employee.id}
+                            className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-bold hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            {savingShiftId === employee.id
+                              ? "Saving..."
+                              : employee.shift_type === "night"
+                                ? "Move to Day Shift"
+                                : "Move to Night Shift"}
+                          </button>
+                        </div>
+
+                        {employee.shift_type === "night" && (
+                          <div className="mt-4 border-t border-slate-800 pt-4">
+                            <p className="text-sm font-semibold text-indigo-200">
+                              Night Shift hours
+                            </p>
+                            <p className="mt-1 text-xs text-slate-400">
+                              {employee.night_shift_start_time && employee.night_shift_end_time
+                                ? "Individual schedule override"
+                                : "Using the company's common schedule"}
+                            </p>
+
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                              <label className="text-xs font-semibold text-slate-300">
+                                Starts
+                                <input
+                                  type="time"
+                                  value={(employee.night_shift_start_time || companyNightStart).slice(0, 5)}
+                                  onChange={(event) =>
+                                    updateEmployeeScheduleDraft(
+                                      employee.id,
+                                      "night_shift_start_time",
+                                      event.target.value
+                                    )
+                                  }
+                                  className="mt-2 block w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                                />
+                              </label>
+                              <label className="text-xs font-semibold text-slate-300">
+                                Ends
+                                <input
+                                  type="time"
+                                  value={(employee.night_shift_end_time || companyNightEnd).slice(0, 5)}
+                                  onChange={(event) =>
+                                    updateEmployeeScheduleDraft(
+                                      employee.id,
+                                      "night_shift_end_time",
+                                      event.target.value
+                                    )
+                                  }
+                                  className="mt-2 block w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+                                />
+                              </label>
+                            </div>
+
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() => saveEmployeeNightSchedule(employee)}
+                                disabled={savingShiftId === employee.id}
+                                className="rounded-lg bg-indigo-300 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-indigo-200 disabled:opacity-50"
+                              >
+                                Save Individual Hours
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => resetEmployeeNightSchedule(employee)}
+                                disabled={savingShiftId === employee.id ||
+                                  (!employee.night_shift_start_time && !employee.night_shift_end_time)}
+                                className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                              >
+                                Use Company Hours
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-4">

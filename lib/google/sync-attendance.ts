@@ -10,6 +10,14 @@ type Company = {
   name: string;
 };
 
+type AttendanceRecord = {
+  employee_id: string;
+  attendance_date: string;
+  arrival_time: string;
+  status: string;
+  shift_type: "day" | "night";
+};
+
 export async function syncCompanyAttendanceToGoogleSheets(
   company: Company
 ) {
@@ -61,12 +69,7 @@ export async function syncCompanyAttendanceToGoogleSheets(
     ])
   );
 
-  const attendanceRecords: Array<{
-    employee_id: string;
-    attendance_date: string;
-    arrival_time: string;
-    status: string;
-  }> = [];
+  const attendanceRecords: AttendanceRecord[] = [];
 
   const pageSize = 1000;
   let offset = 0;
@@ -75,7 +78,9 @@ export async function syncCompanyAttendanceToGoogleSheets(
     const { data: batch, error: attendanceError } =
       await supabaseAdmin
         .from("attendance")
-        .select("employee_id, attendance_date, arrival_time, status")
+        .select(
+          "employee_id, attendance_date, arrival_time, status, shift_type"
+        )
         .eq("company_id", company.id)
         .order("attendance_date", { ascending: false })
         .range(offset, offset + pageSize - 1);
@@ -86,36 +91,106 @@ export async function syncCompanyAttendanceToGoogleSheets(
 
     if (!batch || batch.length === 0) break;
 
-    attendanceRecords.push(...batch);
+    attendanceRecords.push(...(batch as AttendanceRecord[]));
 
     if (batch.length < pageSize) break;
 
     offset += pageSize;
   }
 
-  const values = [
-    ["Employee Name", "Attendance Date", "Arrival Time", "Status"],
-    ...attendanceRecords.map((record) => [
-      employeeNames.get(record.employee_id) || "Unknown employee",
-      record.attendance_date,
-      record.arrival_time,
-      record.status,
-    ]),
+  const headers = [
+    "Employee Name",
+    "Attendance Date",
+    "Arrival Time",
+    "Status",
   ];
+
+  function makeValues(records: AttendanceRecord[]) {
+    return [
+      headers,
+      ...records.map((record) => [
+        employeeNames.get(record.employee_id) || "Unknown employee",
+        record.attendance_date,
+        record.arrival_time,
+        record.status,
+      ]),
+    ];
+  }
+
+  const dayRecords = attendanceRecords.filter(
+    (record) => record.shift_type === "day"
+  );
+
+  const nightRecords = attendanceRecords.filter(
+    (record) => record.shift_type === "night"
+  );
 
   const spreadsheetId = connection.spreadsheet_id;
 
-  await sheets.spreadsheets.values.clear({
+  // Find existing tabs so we never create duplicate sheet names.
+  const spreadsheet = await sheets.spreadsheets.get({
     spreadsheetId,
-    range: "Attendance!A:D",
+    fields: "sheets.properties",
   });
 
-  await sheets.spreadsheets.values.update({
-    spreadsheetId,
-    range: "Attendance!A1",
-    valueInputOption: "RAW",
-    requestBody: { values },
-  });
+  const existingTitles = new Set(
+    (spreadsheet.data.sheets ?? [])
+      .map((sheet) => sheet.properties?.title)
+      .filter((title): title is string => Boolean(title))
+  );
+
+  const requiredTabs = ["Attendance", "Day Shift", "Night Shift"];
+
+  const missingTabs = requiredTabs.filter(
+    (title) => !existingTitles.has(title)
+  );
+
+  // Create only tabs that do not already exist.
+  if (missingTabs.length > 0) {
+    await sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: missingTabs.map((title) => ({
+          addSheet: {
+            properties: { title },
+          },
+        })),
+      },
+    });
+  }
+
+  // Keep the original combined Attendance tab and add separate shift tabs.
+  const tabUpdates = [
+    {
+      range: "Attendance!A1",
+      clearRange: "Attendance!A:D",
+      values: makeValues(attendanceRecords),
+    },
+    {
+      range: "'Day Shift'!A1",
+      clearRange: "'Day Shift'!A:D",
+      values: makeValues(dayRecords),
+    },
+    {
+      range: "'Night Shift'!A1",
+      clearRange: "'Night Shift'!A:D",
+      values: makeValues(nightRecords),
+    },
+  ];
+
+  for (const tab of tabUpdates) {
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: tab.clearRange,
+    });
+
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: tab.range,
+      valueInputOption: "RAW",
+      requestBody: { values: tab.values },
+    });
+  }
 
   const { error: updateError } = await supabaseAdmin
     .from("company_google_sheets")
@@ -132,6 +207,8 @@ export async function syncCompanyAttendanceToGoogleSheets(
     success: true,
     company: company.name,
     recordCount: attendanceRecords.length,
+    dayShiftRecordCount: dayRecords.length,
+    nightShiftRecordCount: nightRecords.length,
     employeeCount: employees?.length ?? 0,
     spreadsheetUrl:
       `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,

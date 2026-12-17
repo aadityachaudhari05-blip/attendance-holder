@@ -14,6 +14,35 @@ interface AttendanceResult {
   message: string;
 }
 
+function getCompanyDate(timezone: string): {
+  date: string;
+  time: string;
+} {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+
+  const get = (type: string) =>
+    parts.find((part) => part.type === type)?.value || "";
+
+  return {
+    date: `${get("year")}-${get("month")}-${get("day")}`,
+    time: `${get("hour")}:${get("minute")}:00`,
+  };
+}
+
+function previousDate(date: string): string {
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCDate(value.getUTCDate() - 1);
+  return value.toISOString().slice(0, 10);
+}
+
 export default function AttendancePage() {
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [companyName, setCompanyName] = useState("");
@@ -37,7 +66,9 @@ export default function AttendancePage() {
 
       const { data, error } = await supabase
         .from("employees")
-        .select("id, name, company_id, companies(name)")
+        .select(
+          "id, name, company_id, shift_type, night_shift_start_time, night_shift_end_time"
+        )
         .eq("id", employeeId)
         .single();
 
@@ -54,26 +85,64 @@ export default function AttendancePage() {
         company_id: data.company_id,
       });
 
-      const company = data.companies as unknown as
-        | { name: string }
-        | null;
+      const { data: company, error: companyError } = await supabase
+        .from("companies")
+        .select(
+          "name, timezone, night_shift_start_time, night_shift_end_time"
+        )
+        .eq("id", data.company_id)
+        .single();
 
-      setCompanyName(company?.name || "Company");
+      if (companyError || !company) {
+        console.error("Company loading error:", companyError);
+        setMessage("Unable to load company attendance settings.");
+        setLoading(false);
+        return;
+      }
 
-      const today = new Date().toLocaleDateString("en-CA");
+      setCompanyName(company.name || "Company");
 
-      const { data: attendance, error: attendanceError } =
-        await supabase
-          .from("attendance")
-          .select("id")
-          .eq("employee_id", data.id)
-          .eq("attendance_date", today)
-          .maybeSingle();
+      try {
+        const timezone = company.timezone || "Africa/Lagos";
+        const local = getCompanyDate(timezone);
 
-      if (attendanceError) {
-        console.error("Attendance lookup error:", attendanceError);
-      } else if (attendance) {
-        setMarkedPresent(true);
+        let attendanceDate = local.date;
+
+        if (data.shift_type === "night") {
+          const nightStart =
+            data.night_shift_start_time ||
+            company.night_shift_start_time;
+
+          const nightEnd =
+            data.night_shift_end_time ||
+            company.night_shift_end_time;
+
+          if (
+            nightStart &&
+            nightEnd &&
+            nightStart > nightEnd &&
+            local.time < nightEnd
+          ) {
+            attendanceDate = previousDate(local.date);
+          }
+        }
+
+        const { data: attendance, error: attendanceError } =
+          await supabase
+            .from("attendance")
+            .select("id")
+            .eq("employee_id", data.id)
+            .eq("attendance_date", attendanceDate)
+            .maybeSingle();
+
+        if (attendanceError) {
+          console.error("Attendance lookup error:", attendanceError);
+        } else if (attendance) {
+          setMarkedPresent(true);
+        }
+      } catch (error) {
+        console.error("Timezone or attendance lookup error:", error);
+        setMessage("Unable to check your attendance status.");
       }
 
       setLoading(false);
@@ -88,28 +157,35 @@ export default function AttendancePage() {
     setSaving(true);
     setMessage("");
 
-    const { data, error } = await supabase.rpc(
-      "record_attendance",
-      {
-        p_employee_id: employee.id,
-      }
-    );
+    try {
+      const { data, error } = await supabase.rpc(
+        "record_attendance",
+        {
+          p_employee_id: employee.id,
+        }
+      );
 
-    if (error) {
-      console.error("Attendance recording error:", error);
-      setMessage("Could not record attendance. Please try again.");
-    } else {
-      const result = data as AttendanceResult;
-
-      if (result?.success) {
-        setMarkedPresent(true);
-        setMessage(result.message);
+      if (error) {
+        console.error("Attendance recording error:", error);
+        setMessage("Could not record attendance. Please try again.");
       } else {
-        setMessage(result?.message || "Could not record attendance.");
-      }
-    }
+        const result = data as AttendanceResult;
 
-    setSaving(false);
+        if (result?.success) {
+          setMarkedPresent(true);
+          setMessage(result.message);
+        } else {
+          setMessage(
+            result?.message || "Could not record attendance."
+          );
+        }
+      }
+    } catch (error) {
+      console.error("Attendance check-in error:", error);
+      setMessage("Something went wrong. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   if (loading) {
