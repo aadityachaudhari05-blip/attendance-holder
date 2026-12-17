@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
 const MANAGER_ROUTES = [
-  "/",
   "/dashboard",
   "/employees",
   "/charts",
