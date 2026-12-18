@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://attendance-holder.vercel.app"),
+  metadataBase: new URL("https://attendanceholder.us.ci"),
   title: "Attendance Holder | Smart Employee Attendance Management",
   description:
     "Attendance Holder (Holdy) helps businesses manage employee attendance, staff records, leave requests, and workforce operations online.",
@@ -39,23 +39,23 @@ const organizationStructuredData = {
   "@graph": [
     {
       "@type": "Organization",
-      "@id": "https://attendance-holder.vercel.app/#organization",
+      "@id": "https://attendanceholder.us.ci/#organization",
       "name": "Attendance Holder",
       "alternateName": "Holdy",
-      "url": "https://attendance-holder.vercel.app/",
-      "logo": "https://attendance-holder.vercel.app/attendance-holder-logo.png",
+      "url": "https://attendanceholder.us.ci/",
+      "logo": "https://attendanceholder.us.ci/attendance-holder-logo.png",
       "description": "Attendance Holder (Holdy) helps businesses manage employee attendance, staff records, leave requests, and workforce operations online.",
       "founder": {
-        "@id": "https://attendance-holder.vercel.app/about#founder"
+        "@id": "https://attendanceholder.us.ci/about#founder"
       }
     },
     {
       "@type": "Person",
-      "@id": "https://attendance-holder.vercel.app/about#founder",
+      "@id": "https://attendanceholder.us.ci/about#founder",
       "name": "Aaditya Chaudhari",
       "jobTitle": "Founder & CEO",
       "worksFor": {
-        "@id": "https://attendance-holder.vercel.app/#organization"
+        "@id": "https://attendanceholder.us.ci/#organization"
       }
     }
   ]

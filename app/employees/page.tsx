@@ -737,7 +737,7 @@ export default function EmployeesPage() {
 
             <div className="mt-6 inline-flex flex-col items-center rounded-xl bg-white p-5 text-slate-950">
               <QRCodeCanvas
-                value="https://attendance-holder.vercel.app/check-in"
+                value="https://attendanceholder.us.ci/check-in"
                 size={240}
                 level="H"
                 title="Universal Attendance Holder check-in QR code"

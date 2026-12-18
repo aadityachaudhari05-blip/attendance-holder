@@ -5,7 +5,7 @@ export const metadata: Metadata = {
   description:
     "Meet Aaditya Chaudhari, Founder and CEO of Attendance Holder (Holdy), an online employee attendance and workforce management platform.",
   alternates: {
-    canonical: "https://attendance-holder.vercel.app/about",
+    canonical: "https://attendanceholder.us.ci/about",
   },
 };
 

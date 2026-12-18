@@ -11,7 +11,7 @@ export async function GET(request: Request) {
   await connection();
   const siteUrl = (
     process.env.NEXT_PUBLIC_SITE_URL ||
-    "https://attendance-holder.vercel.app"
+    "https://attendanceholder.us.ci"
   ).replace(/\/$/, "");
 
   try {

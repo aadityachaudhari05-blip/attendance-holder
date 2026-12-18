@@ -11,7 +11,7 @@ export function getGoogleOAuthClient() {
 
   const siteUrl = (
     process.env.NEXT_PUBLIC_SITE_URL ||
-    "https://attendance-holder.vercel.app"
+    "https://attendanceholder.us.ci"
   ).replace(/\/$/, "");
 
   const redirectUri = `${siteUrl}/api/google/callback`;

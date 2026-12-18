@@ -78,7 +78,7 @@ Attendance Holder uses one universal QR code for the company.
 It is not a separate QR code for every employee.
 
 The QR code opens the public check-in page:
-https://attendance-holder.vercel.app/check-in
+https://attendanceholder.us.ci/check-in
 
 The company name and company code are displayed with the QR code.
 Employees scan the same company QR code to open the check-in page.

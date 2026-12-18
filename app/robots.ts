@@ -24,6 +24,6 @@ export default function robots(): MetadataRoute.Robots {
         "/check-in",
       ],
     },
-    sitemap: "https://attendance-holder.vercel.app/sitemap.xml",
+    sitemap: "https://attendanceholder.us.ci/sitemap.xml",
   };
 }
