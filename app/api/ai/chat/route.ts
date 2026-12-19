@@ -11,7 +11,6 @@ import {
 import { ATTENDANCE_HOLDER_WEBSITE_KNOWLEDGE } from "@/lib/ai/website-knowledge";
 
 const MODEL = "deepseek/deepseek-v4.1-flash:free";
-const NUMES_URL = "https://api.numes.ai/api/v1/chat/completions";
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS = 2048;
 
@@ -29,44 +28,53 @@ type ToolCall = {
 };
 
 async function callNumes(
-  apiKey: string,
   messages: Record<string, unknown>[],
   model: string = MODEL,
   reasoningEffort: "low" | "medium" | "high" = "low",
   sessionId?: string,
 ) {
+  const agentUrl = process.env.HOLDY_AGENT_URL?.replace(/\/+$/, "");
+  const agentSecret = process.env.HOLDY_AGENT_SHARED_SECRET;
+
+  if (!agentUrl || !agentSecret) {
+    throw new Error("Holdy AI Cloudflare gateway is not configured.");
+  }
+
   let lastError: unknown;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const response = await fetch(NUMES_URL, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          messages,
-          ...(sessionId ? { session_id: sessionId } : {}),
-          tools: attendanceToolDeclarations.map((tool) => ({
-            type: "function",
-            function: tool,
-          })),
-          tool_choice: "auto",
-          parallel_tool_calls: false,
-          max_tokens: MAX_OUTPUT_TOKENS,
-          reasoning_effort: reasoningEffort,
-          provider: {
-            allow_fallbacks: true,
+      const response = await fetch(
+        `${agentUrl}/agents/holdy-agent/holdy-ai-gateway/completion`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${agentSecret}`,
+            "Content-Type": "application/json",
           },
-        }),
-      });
+          body: JSON.stringify({
+            model,
+            messages,
+            ...(sessionId ? { session_id: sessionId } : {}),
+            tools: attendanceToolDeclarations.map((tool) => ({
+              type: "function",
+              function: tool,
+            })),
+            tool_choice: "auto",
+            parallel_tool_calls: false,
+            max_tokens: MAX_OUTPUT_TOKENS,
+            reasoning_effort: reasoningEffort,
+            provider: {
+              allow_fallbacks: true,
+            },
+          }),
+        },
+      );
 
       if (!response.ok) {
         const details = await response.text();
         const error = new Error(
-          `Numes API returned ${response.status}: ${details.slice(0, 1200)}`,
+          `Cloudflare AI gateway returned ${response.status}: ${details.slice(0, 1200)}`,
         );
 
         if (
@@ -87,7 +95,7 @@ async function callNumes(
 
       if (result?.error) {
         throw new Error(
-          `Numes API error: ${JSON.stringify(result.error).slice(0, 1200)}`,
+          `AI provider error: ${JSON.stringify(result.error).slice(0, 1200)}`,
         );
       }
 
@@ -110,7 +118,7 @@ async function callNumes(
     }
   }
 
-  throw lastError ?? new Error("Numes request failed.");
+  throw lastError ?? new Error("AI gateway request failed.");
 }
 
 async function analyzeImageWithGemini(
@@ -217,11 +225,12 @@ export async function POST(request: Request) {
   try {
     const { user, company, normalizedEmail } = await verifyCompanyManager(request);
 
-    const numesApiKey = process.env.NUMES_API_KEY;
-
-    if (!numesApiKey) {
+    if (
+      !process.env.HOLDY_AGENT_URL ||
+      !process.env.HOLDY_AGENT_SHARED_SECRET
+    ) {
       return NextResponse.json(
-        { error: "Holdy AI is not configured yet." },
+        { error: "Holdy AI gateway is not configured yet." },
         { status: 503 },
       );
     }
@@ -416,7 +425,7 @@ ANSWER FIRST, ACT SECOND
 - Direct action requests include "add this employee", "please add", "prepare to add", "get ready to add", and "I want you to add".
 - When the manager says "prepare to", "get ready to", or otherwise asks you to prepare an action, call the appropriate action tool to create its pending approval proposal.
 - Calling an action tool for a company-changing operation only stages a proposal. It does NOT perform the operation. The manager must press the confirmation button.
-- For an employee addition request, collect the exact employee name or names and call add_employees. Do not merely say that you are ready.
+- For an employee addition request, collect the exact employee name or names and an email address for each employee. Email is optional: explicitly ask the manager for each email and accept 'Skip' when they do not want to provide one. Pass emails in the same order as names, using an empty string for every skipped email. Then call add_employees. Do not merely say that you are ready.
 - If essential information such as an employee name is missing, ask one clear question before calling the tool.
 - A question about how to export, synchronise, add employees, or use a feature is not permission to perform that operation.
 - Never call a company-changing or spreadsheet action tool merely because its name is mentioned in a general question or hypothetical.
@@ -627,7 +636,6 @@ Be a dependable business assistant. Understand the task, use the right capabilit
           const numesSessionId = randomUUID();
 
           let completion = await callNumes(
-            numesApiKey!,
             history,
             selectedModel,
             reasoningEffort,
@@ -812,7 +820,6 @@ Be a dependable business assistant. Understand the task, use the right capabilit
 
             if (round < 4) {
               completion = await callNumes(
-                numesApiKey!,
                 history,
                 selectedModel,
                 reasoningEffort,
