@@ -8,7 +8,6 @@ import {
 } from "@/lib/ai/attendance-tools";
 
 
-const MODEL = "@cf/zai-org/glm-4.7-flash";
 
 const READ_ONLY_TOOLS = new Set([
   "get_today_attendance",
@@ -55,36 +54,41 @@ type Completion = {
 };
 
 async function callCloudflare(
-  accountId: string,
-  apiToken: string,
   messages: Record<string, unknown>[],
   reasoningEffort: "low" | "medium" | "high",
 ): Promise<Completion> {
+  const agentUrl = process.env.HOLDY_AGENT_URL?.replace(/\/+$/, "");
+  const agentSecret = process.env.HOLDY_AGENT_SHARED_SECRET;
+
+  if (!agentUrl || !agentSecret) {
+    throw new Error("Holdy AI gateway is not configured.");
+  }
+
   const response = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+    `${agentUrl}/agents/holdy-agent/holdy-ai-gateway/completion`,
     {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${apiToken}`,
+        Authorization: `Bearer ${agentSecret}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: MODEL,
+        model: "deepseek/deepseek-v4.1-flash:free",
         messages,
         tools: cloudflareTools,
         tool_choice: "auto",
-        max_completion_tokens: 1400,
-        temperature: 0.2,
+        parallel_tool_calls: false,
+        max_tokens: 1400,
         reasoning_effort: reasoningEffort,
-        chat_template_kwargs: { enable_thinking: reasoningEffort !== "low" },
+        provider: { allow_fallbacks: true },
       }),
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(90000),
     },
   );
 
   if (!response.ok) {
-    const errorText = await response.text();
-    console.error("Cloudflare Attendance AI failed:", response.status, errorText.slice(0, 1000));
+    const details = await response.text();
+    console.error("Holdy Attendance AI gateway failed:", response.status, details.slice(0, 1000));
     throw new Error(
       response.status === 429
         ? "Attendance Intelligence is temporarily busy. Please try again shortly."
@@ -99,11 +103,11 @@ export async function POST(request: Request) {
   try {
     const { user, company, normalizedEmail } = await verifyCompanyManager(request);
 
-    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-    const apiToken = process.env.CLOUDFLARE_API_TOKEN;
-
-    if (!accountId || !apiToken) {
-      throw new Error("Attendance Intelligence is not configured.");
+    if (
+      !process.env.HOLDY_AGENT_URL ||
+      !process.env.HOLDY_AGENT_SHARED_SECRET
+    ) {
+      throw new Error("Holdy AI gateway is not configured.");
     }
 
     const body = await request.json();
@@ -231,8 +235,6 @@ RESPONSE STYLE
 
     for (let round = 0; round < 8; round++) {
       const completion = await callCloudflare(
-        accountId,
-        apiToken,
         history,
         reasoningEffort,
       );
@@ -406,7 +408,7 @@ RESPONSE STYLE
     return NextResponse.json(
       {
         error:
-          message === "Attendance Intelligence is not configured."
+          message === "Holdy AI gateway is not configured."
             ? message
             : "Attendance Intelligence couldn't respond right now. Please try again.",
       },
