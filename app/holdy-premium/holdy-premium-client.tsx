@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import HoldyNetworkLive from "@/components/holdy-network-live";
+
 
 type PaymentState =
   | "idle"
@@ -292,7 +294,9 @@ export default function HoldyPremiumPage() {
           </div>
         </section>
 
-        <section className="mx-auto mt-16 grid max-w-5xl gap-7 lg:grid-cols-2">
+        <HoldyNetworkLive />
+
+        <section className="mx-auto mt-10 grid max-w-5xl gap-7 lg:grid-cols-2">
           <div className="relative overflow-hidden rounded-3xl border border-purple-300/25 bg-gradient-to-br from-[#21133d] via-[#111329] to-[#0b172a] p-7 shadow-[0_0_65px_rgba(124,58,237,0.12)] sm:p-9">
             <div className="absolute -right-16 -top-16 h-48 w-48 rounded-full border border-purple-300/10" />
             <div className="absolute -right-8 -top-8 h-32 w-32 rounded-full border border-cyan-300/10" />
