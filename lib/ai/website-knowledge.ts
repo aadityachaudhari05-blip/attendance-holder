@@ -78,7 +78,7 @@ Attendance Holder uses one universal QR code for the company.
 It is not a separate QR code for every employee.
 
 The QR code opens the public check-in page:
-https://attendanceholder.us.ci/check-in
+https://attendanceholder.com/check-in
 
 The company name and company code are displayed with the QR code.
 Employees scan the same company QR code to open the check-in page.

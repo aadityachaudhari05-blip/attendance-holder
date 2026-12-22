@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://attendanceholder.us.ci"),
+  metadataBase: new URL("https://attendanceholder.com"),
   title: "Attendance Holder | Smart Employee Attendance Management",
   description:
     "Attendance Holder (Holdy) helps businesses manage employee attendance, staff records, leave requests, and workforce operations online.",
@@ -39,23 +39,23 @@ const organizationStructuredData = {
   "@graph": [
     {
       "@type": "Organization",
-      "@id": "https://attendanceholder.us.ci/#organization",
+      "@id": "https://attendanceholder.com/#organization",
       "name": "Attendance Holder",
       "alternateName": "Holdy",
-      "url": "https://attendanceholder.us.ci/",
-      "logo": "https://attendanceholder.us.ci/attendance-holder-logo.png",
+      "url": "https://attendanceholder.com/",
+      "logo": "https://attendanceholder.com/attendance-holder-logo.png",
       "description": "Attendance Holder (Holdy) helps businesses manage employee attendance, staff records, leave requests, and workforce operations online.",
       "founder": {
-        "@id": "https://attendanceholder.us.ci/about#founder"
+        "@id": "https://attendanceholder.com/about#founder"
       }
     },
     {
       "@type": "Person",
-      "@id": "https://attendanceholder.us.ci/about#founder",
+      "@id": "https://attendanceholder.com/about#founder",
       "name": "Aaditya Chaudhari",
       "jobTitle": "Founder & CEO",
       "worksFor": {
-        "@id": "https://attendanceholder.us.ci/#organization"
+        "@id": "https://attendanceholder.com/#organization"
       }
     }
   ]
