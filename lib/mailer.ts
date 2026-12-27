@@ -272,3 +272,71 @@ ${companyName} via Holdy`,
     `,
   });
 }
+
+export async function sendManagerAssignedLeaveEmail({
+  employeeEmail,
+  employeeName,
+  companyName,
+  startDate,
+  endDate,
+  duration,
+  reason,
+}: {
+  employeeEmail: string;
+  employeeName: string;
+  companyName: string;
+  startDate: string;
+  endDate: string;
+  duration: number;
+  reason: string;
+}) {
+  const employee = escapeHtml(employeeName);
+  const company = escapeHtml(companyName);
+  const start = escapeHtml(startDate);
+  const end = escapeHtml(endDate);
+  const details = escapeHtml(reason);
+
+  await transporter.sendMail({
+    from: sender,
+    to: employeeEmail,
+    subject: `New leave assigned – ${companyName}`,
+    text: `Hello ${employeeName},
+    
+Your manager has assigned you a new leave period at ${companyName}.
+    
+Start date: ${startDate}
+End date: ${endDate}
+Total duration: ${duration} days
+    
+Reason:
+${reason}
+    
+This leave has already been assigned and requires no further action from you.
+    
+Regards,
+${companyName} via Holdy`,
+    html: `
+      <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#172033;line-height:1.6">
+        <div style="background:#172554;padding:24px;border-radius:12px 12px 0 0">
+          <h1 style="color:#ffffff;margin:0;font-size:23px">Holdy</h1>
+          <p style="color:#dbeafe;margin:6px 0 0">Leave management notification</p>
+        </div>
+        <div style="padding:26px;border:1px solid #e2e8f0;border-top:0;border-radius:0 0 12px 12px">
+          <h2>Hello ${employee},</h2>
+          <p>Your manager has assigned you a new leave period at <strong>${company}</strong>.</p>
+          <table style="width:100%;border-collapse:collapse">
+            <tr><td style="padding:9px;border-bottom:1px solid #e2e8f0">Start date</td><td style="padding:9px;border-bottom:1px solid #e2e8f0">${start}</td></tr>
+            <tr><td style="padding:9px;border-bottom:1px solid #e2e8f0">End date</td><td style="padding:9px;border-bottom:1px solid #e2e8f0">${end}</td></tr>
+            <tr><td style="padding:9px;border-bottom:1px solid #e2e8f0">Total duration</td><td style="padding:9px;border-bottom:1px solid #e2e8f0"><strong>${duration} days</strong></td></tr>
+          </table>
+          <h3>Reason</h3>
+          <p style="background:#f8fafc;padding:14px;border-radius:8px">${details}</p>
+          <p>This leave has already been assigned and requires no further action from you.</p>
+          <p>Regards,<br>${company} via Holdy</p>
+          <p style="color:#64748b;font-size:12px;margin-top:28px">This is an automatic notification from Holdy.</p>
+        </div>
+      </div>
+    `,
+  });
+}
+
