@@ -10,6 +10,7 @@ interface LeaveRequest {
   leave_type: string;
   start_date: string;
   end_date: string;
+  actual_return_date: string | null;
   reason: string;
   status: "pending" | "approved" | "rejected";
   manager_comment: string | null;
@@ -17,12 +18,18 @@ interface LeaveRequest {
   created_at: string;
 }
 
+interface Employee {
+  id: string;
+  name: string;
+  email: string | null;
+}
+
 interface LeaveType {
   code: string;
   label: string;
 }
 
-type FilterType = "pending" | "approved" | "rejected" | "all";
+// Removed FilterType
 
 function formatDate(value: string) {
   const [year, month, day] = value.split("-").map(Number);
@@ -57,10 +64,9 @@ function statusClasses(status: LeaveRequest["status"]) {
 
 export default function LeaveManagementPage() {
   const [requests, setRequests] = useState<LeaveRequest[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
   const [leaveTypes, setLeaveTypes] = useState<LeaveType[]>([]);
   const [companyName, setCompanyName] = useState("");
-  const [filter, setFilter] = useState<FilterType>("pending");
-  const [comments, setComments] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [processingId, setProcessingId] = useState("");
@@ -70,8 +76,52 @@ export default function LeaveManagementPage() {
   const [emailNotifications, setEmailNotifications] = useState(false);
   const [savingNotification, setSavingNotification] = useState(false);
 
+  const [assignmentEmployeeId, setAssignmentEmployeeId] = useState("");
+  const [assignmentLeaveType, setAssignmentLeaveType] = useState("");
+  const [assignmentStartDate, setAssignmentStartDate] = useState("");
+  const [assignmentEndDate, setAssignmentEndDate] = useState("");
+  const [assignmentReason, setAssignmentReason] = useState("");
+  const [assignmentEmailEnabled, setAssignmentEmailEnabled] = useState(false);
+  const [loadingEmployees, setLoadingEmployees] = useState(true);
+  const [employeeFetchError, setEmployeeFetchError] = useState("");
+
   useEffect(() => {
     setTodayValue(getToday());
+  }, []);
+
+  useEffect(() => {
+    async function fetchCompanyAndEmployees() {
+      setLoadingEmployees(true);
+      setEmployeeFetchError("");
+      try {
+        const { data: { user }, error: authError } = await supabase.auth.getUser();
+        if (authError || !user) throw new Error("Not authenticated");
+
+        const { data: company, error: companyError } = await supabase
+          .from("companies")
+          .select("id")
+          .eq("owner_id", user.id)
+          .maybeSingle();
+
+        if (companyError) throw companyError;
+        if (!company) throw new Error("No company found for this manager.");
+
+        const { data, error: employeeError } = await supabase
+          .from("employees")
+          .select("id, name, email")
+          .eq("company_id", company.id)
+          .eq("is_active", true);
+        
+        if (employeeError) throw employeeError;
+        setEmployees(data || []);
+      } catch (err) {
+        console.error("Fetch error:", err);
+        setEmployeeFetchError("Failed to load employees.");
+      } finally {
+        setLoadingEmployees(false);
+      }
+    }
+    fetchCompanyAndEmployees();
   }, []);
 
   const loadRequests = useCallback(async (showLoader = true) => {
@@ -144,26 +194,79 @@ export default function LeaveManagementPage() {
     }
   }, []);
 
+  async function handleAssignLeave() {
+    setError("");
+    setMessage("");
+
+    if (!assignmentEmployeeId || !assignmentLeaveType || !assignmentStartDate || !assignmentEndDate || !assignmentReason.trim()) {
+      setError("Please complete all leave assignment fields.");
+      return;
+    }
+
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (!session) {
+        window.location.replace("/login");
+        return;
+      }
+
+      const response = await fetch("/api/leave-management", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          employeeId: assignmentEmployeeId,
+          leaveType: assignmentLeaveType,
+          startDate: assignmentStartDate,
+          endDate: assignmentEndDate,
+          reason: assignmentReason.trim(),
+          sendEmail: assignmentEmailEnabled,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Could not assign leave.");
+      }
+
+      setMessage(result.message || "Leave assigned successfully.");
+      
+      // Reset form
+      setAssignmentEmployeeId("");
+      setAssignmentLeaveType("");
+      setAssignmentStartDate("");
+      setAssignmentEndDate("");
+      setAssignmentReason("");
+      setAssignmentEmailEnabled(false);
+
+      await loadRequests();
+    } catch (assignError) {
+      setError(
+        assignError instanceof Error
+          ? assignError.message
+          : "Could not assign leave."
+      );
+    }
+  }
+
   useEffect(() => {
     loadRequests();
   }, [loadRequests]);
 
-  async function handleDecision(
-    request: LeaveRequest,
-    action: "approve" | "reject"
-  ) {
-    const comment = comments[request.id] ?? "";
+// handleDecision removed
 
-    if (
-      action === "reject" &&
-      !window.confirm(
-        `Are you sure you want to reject ${request.employee_name}'s leave request?`
-      )
-    ) {
+  async function handleEndEarly(requestId: string) {
+    if (!window.confirm("Are you sure this employee has returned from leave?")) {
       return;
     }
 
-    setProcessingId(request.id);
+    setProcessingId(requestId);
     setError("");
     setMessage("");
 
@@ -177,48 +280,35 @@ export default function LeaveManagementPage() {
         return;
       }
 
-      const response = await fetch("/api/leave-management", {
-        method: "PATCH",
+      const response = await fetch("/api/leave-management/end-early", {
+        method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({
-          requestId: request.id,
-          action,
-          managerComment: comment,
-        }),
+        body: JSON.stringify({ requestId }),
       });
 
       const result = await response.json();
 
-      if (response.status === 401) {
-        window.location.replace("/login");
-        return;
-      }
-
       if (!response.ok) {
-        throw new Error(result.error || "Could not update this request.");
+        throw new Error(result.error || "Could not end leave early.");
       }
 
-      setMessage(result.message || "Leave request updated.");
-      setComments((current) => {
-        const updated = { ...current };
-        delete updated[request.id];
-        return updated;
-      });
-
-      await loadRequests(false);
-    } catch (decisionError) {
+      setMessage(result.message || "Leave ended successfully.");
+    } catch (error) {
       setError(
-        decisionError instanceof Error
-          ? decisionError.message
-          : "Could not update this leave request."
+        error instanceof Error
+          ? error.message
+          : "Could not end leave early."
       );
     } finally {
+      await loadRequests();
       setProcessingId("");
     }
   }
+
+
 
   async function updateEmailNotifications(enabled: boolean) {
     setSavingNotification(true);
@@ -272,29 +362,20 @@ export default function LeaveManagementPage() {
     return leaveTypes.find((type) => type.code === code)?.label ?? code;
   }
 
-  const pendingCount = requests.filter(
-    (request) => request.status === "pending"
-  ).length;
-
   const approvedCount = requests.filter(
     (request) => request.status === "approved"
   ).length;
 
-  const rejectedCount = requests.filter(
-    (request) => request.status === "rejected"
-  ).length;
-
   const today = todayValue;
 
-  const currentAndUpcoming = requests.filter(
+  const currentlyOnLeave = requests.filter(
     (request) =>
-      request.status === "approved" && request.end_date >= today
+      request.status === "approved" &&
+      request.start_date <= today &&
+      (request.actual_return_date
+        ? request.actual_return_date > today
+        : request.end_date >= today)
   );
-
-  const filteredRequests =
-    filter === "all"
-      ? requests
-      : requests.filter((request) => request.status === filter);
 
   if (loading) {
     return (
@@ -338,52 +419,6 @@ export default function LeaveManagementPage() {
           </button>
         </header>
 
-        <section className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <button
-            type="button"
-            onClick={() => setFilter("pending")}
-            className={`rounded-2xl border p-5 text-left transition ${
-              filter === "pending"
-                ? "border-amber-400 bg-amber-400/10"
-                : "border-slate-800 bg-slate-900 hover:border-amber-400/50"
-            }`}
-          >
-            <p className="text-sm text-slate-400">Awaiting review</p>
-            <p className="mt-2 text-3xl font-black text-amber-300">
-              {pendingCount}
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setFilter("approved")}
-            className={`rounded-2xl border p-5 text-left transition ${
-              filter === "approved"
-                ? "border-emerald-400 bg-emerald-400/10"
-                : "border-slate-800 bg-slate-900 hover:border-emerald-400/50"
-            }`}
-          >
-            <p className="text-sm text-slate-400">Approved</p>
-            <p className="mt-2 text-3xl font-black text-emerald-300">
-              {approvedCount}
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setFilter("rejected")}
-            className={`rounded-2xl border p-5 text-left transition ${
-              filter === "rejected"
-                ? "border-red-400 bg-red-400/10"
-                : "border-slate-800 bg-slate-900 hover:border-red-400/50"
-            }`}
-          >
-            <p className="text-sm text-slate-400">Rejected</p>
-            <p className="mt-2 text-3xl font-black text-red-300">
-              {rejectedCount}
-            </p>
-          </button>
-        </section>
 
         <section className="mb-8 flex flex-wrap items-center justify-between gap-5 rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6">
           <div>
@@ -423,84 +458,97 @@ export default function LeaveManagementPage() {
           </button>
         </section>
 
-        {currentAndUpcoming.length > 0 && (
-          <section className="mb-8 rounded-3xl border border-emerald-500/20 bg-slate-900 p-6 sm:p-8">
-            <div className="mb-5">
-              <p className="text-xs font-bold uppercase tracking-widest text-emerald-400">
-                Workforce planning
-              </p>
-              <h2 className="mt-2 text-xl font-black">
-                Current and upcoming leave
-              </h2>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {currentAndUpcoming.map((request) => {
-                const isCurrent =
-                  request.start_date <= today && request.end_date >= today;
-
-                return (
-                  <div
-                    key={request.id}
-                    className="rounded-xl border border-slate-800 bg-slate-950 p-4"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-bold">{request.employee_name}</p>
-                      <span
-                        className={`rounded-full px-2.5 py-1 text-xs font-bold ${
-                          isCurrent
-                            ? "bg-emerald-500/10 text-emerald-300"
-                            : "bg-blue-500/10 text-blue-300"
-                        }`}
-                      >
-                        {isCurrent ? "On Leave Now" : "Upcoming"}
-                      </span>
-                    </div>
-
-                    <p className="mt-2 text-sm text-slate-400">
-                      {getLeaveLabel(request.leave_type)}
-                    </p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {formatDate(request.start_date)} –{" "}
-                      {formatDate(request.end_date)}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        <section className="rounded-3xl border border-slate-800 bg-slate-900 p-6 sm:p-8">
-          <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-widest text-emerald-400">
-                Requests
-              </p>
-              <h2 className="mt-2 text-2xl font-black">
-                Employee leave requests
-              </h2>
-            </div>
-
-            <select
-              aria-label="Filter leave requests"
-              value={filter}
-              onChange={(event) =>
-                setFilter(event.target.value as FilterType)
-              }
-              className="rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-white outline-none focus:border-emerald-400"
-            >
-              <option value="pending">Pending</option>
-              <option value="approved">Approved</option>
-              <option value="rejected">Rejected</option>
-              <option value="all">All requests</option>
-            </select>
+        <section className="mb-8 rounded-3xl border border-emerald-500/20 bg-slate-900 p-6 sm:p-8">
+          <h2 className="text-xl font-bold">Assign new leave</h2>
+          <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
+            <label className="text-sm font-semibold text-slate-200">
+              Employee
+              <select
+                value={assignmentEmployeeId}
+                disabled={loadingEmployees || !!employeeFetchError}
+                onChange={(e) => {
+                  setAssignmentEmployeeId(e.target.value);
+                  const emp = employees.find(emp => emp.id === e.target.value);
+                  setAssignmentEmailEnabled(!!emp?.email);
+                }}
+                className="mt-2 block w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white disabled:opacity-50"
+              >
+                {loadingEmployees ? (
+                  <option value="">Loading employees...</option>
+                ) : employeeFetchError ? (
+                  <option value="">{employeeFetchError}</option>
+                ) : (
+                  <>
+                    {employees.length === 0 ? (
+                      <option value="">No active employees available.</option>
+                    ) : (
+                      <>
+                        <option value="">Select an employee</option>
+                        {employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+                      </>
+                    )}
+                  </>
+                )}
+              </select>
+            </label>
+            <label className="text-sm font-semibold text-slate-200">
+              Leave Type
+              <select
+                value={assignmentLeaveType}
+                onChange={(e) => setAssignmentLeaveType(e.target.value)}
+                className="mt-2 block w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white"
+              >
+                <option value="">Select a leave type</option>
+                {leaveTypes.map(t => <option key={t.code} value={t.code}>{t.label}</option>)}
+              </select>
+            </label>
+            <label className="text-sm font-semibold text-slate-200">
+              Start Date
+              <input type="date" value={assignmentStartDate} onChange={e => setAssignmentStartDate(e.target.value)} className="mt-2 block w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white" />
+            </label>
+            <label className="text-sm font-semibold text-slate-200">
+              End Date
+              <input type="date" value={assignmentEndDate} onChange={e => setAssignmentEndDate(e.target.value)} className="mt-2 block w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white" />
+            </label>
           </div>
+          <label className="mt-6 block text-sm font-semibold text-slate-200">
+            Reason
+            <textarea value={assignmentReason} onChange={e => setAssignmentReason(e.target.value)} className="mt-2 block w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white" />
+          </label>
+          <div className="mt-6 flex items-center justify-between gap-4 rounded-xl border border-slate-700 bg-slate-950 p-4">
+            <div>
+              <p className="text-sm font-semibold">Email notification</p>
+              <p className="text-xs text-slate-400">
+                {employees.find(e => e.id === assignmentEmployeeId)?.email 
+                  ? "Notify the employee of this assigned leave."
+                  : "Employee has no email address."}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={assignmentEmailEnabled}
+              disabled={!employees.find(e => e.id === assignmentEmployeeId)?.email}
+              onClick={() => setAssignmentEmailEnabled(!assignmentEmailEnabled)}
+              className={`relative h-8 w-14 shrink-0 rounded-full transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                assignmentEmailEnabled ? "bg-emerald-400" : "bg-slate-700"
+              }`}
+            >
+              <span
+                className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                  assignmentEmailEnabled ? "left-7" : "left-1"
+                }`}
+              />
+            </button>
+          </div>
+          <button type="button" onClick={handleAssignLeave} className="mt-6 w-full rounded-xl bg-emerald-400 px-6 py-3 font-bold text-slate-950 hover:bg-emerald-300">
+            Submit Assignment
+          </button>
 
           {message && (
             <p
               role="status"
-              className="mb-5 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-4 text-sm text-emerald-300"
+              className="mt-5 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-4 text-sm text-emerald-300"
             >
               {message}
             </p>
@@ -509,148 +557,59 @@ export default function LeaveManagementPage() {
           {error && (
             <p
               role="alert"
-              className="mb-5 rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-300"
+              className="mt-5 rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-300"
             >
               {error}
             </p>
           )}
+        </section>
 
-          {filteredRequests.length === 0 ? (
+        <section className="mb-8 rounded-3xl border border-emerald-500/20 bg-slate-900 p-6 sm:p-8">
+          <div className="mb-5">
+            <p className="text-xs font-bold uppercase tracking-widest text-emerald-400">
+              Workforce planning
+            </p>
+            <h2 className="mt-2 text-xl font-black">
+              Employees Currently on Leave
+            </h2>
+          </div>
+
+          {currentlyOnLeave.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-950/50 p-10 text-center">
               <p className="font-semibold text-slate-300">
-                No {filter === "all" ? "" : filter} leave requests
-              </p>
-              <p className="mt-2 text-sm text-slate-500">
-                Requests submitted by your employees will appear here.
+                No employees are currently on leave.
               </p>
             </div>
           ) : (
-            <div className="space-y-5">
-              {filteredRequests.map((request) => (
-                <article
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {currentlyOnLeave.map((request) => (
+                <div
                   key={request.id}
-                  className="rounded-2xl border border-slate-800 bg-slate-950 p-5 sm:p-6"
+                  className="rounded-xl border border-slate-800 bg-slate-950 p-4"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <h3 className="text-lg font-bold">
-                        {request.employee_name}
-                      </h3>
-                      <p className="mt-1 text-sm text-emerald-400">
-                        {getLeaveLabel(request.leave_type)}
-                      </p>
-                    </div>
-
-                    <span
-                      className={`rounded-full border px-3 py-1 text-xs font-bold capitalize ${statusClasses(request.status)}`}
+                  <div className="flex items-center justify-between">
+                    <p className="font-bold">{request.employee_name}</p>
+                    <button
+                      onClick={() => handleEndEarly(request.id)}
+                      disabled={processingId === request.id}
+                      className="rounded-lg border border-slate-700 px-2 py-1 text-xs font-semibold text-emerald-400 hover:border-emerald-400 hover:bg-emerald-400/10 disabled:opacity-50"
                     >
-                      {request.status}
-                    </span>
+                      {processingId === request.id ? "..." : "Early Leave"}
+                    </button>
                   </div>
-
-                  <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Start date
-                      </p>
-                      <p className="mt-1 text-sm font-semibold text-slate-200">
-                        {formatDate(request.start_date)}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        End date
-                      </p>
-                      <p className="mt-1 text-sm font-semibold text-slate-200">
-                        {formatDate(request.end_date)}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="mt-5">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Employee's reason
-                    </p>
-                    <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-300">
-                      {request.reason}
-                    </p>
-                  </div>
-
-                  {request.status === "pending" ? (
-                    <div className="mt-5 border-t border-slate-800 pt-5">
-                      <label
-                        htmlFor={`comment-${request.id}`}
-                        className="block text-sm font-semibold text-slate-300"
-                      >
-                        Manager comment (optional)
-                      </label>
-
-                      <textarea
-                        id={`comment-${request.id}`}
-                        rows={3}
-                        maxLength={2000}
-                        value={comments[request.id] ?? ""}
-                        onChange={(event) =>
-                          setComments((current) => ({
-                            ...current,
-                            [request.id]: event.target.value,
-                          }))
-                        }
-                        placeholder="Add a message for the employee..."
-                        className="mt-2 w-full resize-y rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-white outline-none placeholder:text-slate-600 focus:border-emerald-400"
-                      />
-
-                      <div className="mt-4 flex flex-wrap gap-3">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleDecision(request, "approve")
-                          }
-                          disabled={processingId === request.id}
-                          className="rounded-xl bg-emerald-400 px-5 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-50"
-                        >
-                          {processingId === request.id
-                            ? "Processing..."
-                            : "Approve Leave"}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleDecision(request, "reject")
-                          }
-                          disabled={processingId === request.id}
-                          className="rounded-xl border border-red-500/40 px-5 py-2.5 text-sm font-bold text-red-300 transition hover:bg-red-500/10 disabled:opacity-50"
-                        >
-                          Reject Request
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    request.manager_comment && (
-                      <div className="mt-5 rounded-xl border border-slate-800 bg-slate-900 p-4">
-                        <p className="text-xs font-semibold uppercase tracking-wide text-emerald-400">
-                          Manager's comment
-                        </p>
-                        <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-300">
-                          {request.manager_comment}
-                        </p>
-                      </div>
-                    )
-                  )}
-
-                  <p className="mt-5 text-xs text-slate-600">
-                    Submitted {formatDate(request.created_at.slice(0, 10))}
-                    {request.decided_at
-                      ? ` · Reviewed ${formatDate(request.decided_at.slice(0, 10))}`
-                      : ""}
+                  <p className="mt-1 text-sm text-slate-400">
+                    {getLeaveLabel(request.leave_type)}
                   </p>
-                </article>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {formatDate(request.start_date)} –{" "}
+                    {formatDate(request.end_date)}
+                  </p>
+                </div>
               ))}
             </div>
           )}
         </section>
+
 
         <footer className="py-8 text-center text-xs text-slate-600">
           Attendance Holder · Leave Management

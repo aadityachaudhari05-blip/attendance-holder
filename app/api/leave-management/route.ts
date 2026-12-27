@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { sendLeaveDecisionEmail } from "@/lib/mailer";
+import { sendLeaveDecisionEmail, sendManagerAssignedLeaveEmail } from "@/lib/mailer";
 import { CURRENT_PASSWORD_POLICY_VERSION } from "@/lib/password-policy";
 
 async function verifyLeaveManager(request: Request) {
@@ -64,7 +64,7 @@ export async function GET(request: Request) {
     const { data: requests, error } = await supabaseAdmin
       .from("leave_requests")
       .select(
-        "id, employee_id, leave_type, start_date, end_date, reason, status, manager_comment, decided_at, created_at"
+        "id, employee_id, leave_type, start_date, end_date, actual_return_date, reason, status, manager_comment, decided_at, created_at"
       )
       .eq("company_id", company.id)
       .order("created_at", { ascending: false });
@@ -317,6 +317,189 @@ export async function PATCH(request: Request) {
             ? error.message
             : "Could not update leave request.",
       },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const { user, company } = await verifyLeaveManager(request);
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON." }, { status: 400 });
+    }
+
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+    }
+
+    const record = body as Record<string, unknown>;
+    const { employeeId: rawEmployeeId, leaveType: rawLeaveType, startDate: rawStartDate, endDate: rawEndDate, reason: rawReason, sendEmail: rawSendEmail } = record;
+
+    const isString = (val: unknown): val is string => typeof val === 'string';
+
+    if (!isString(rawEmployeeId) || !isString(rawLeaveType) || !isString(rawStartDate) || !isString(rawEndDate) || !isString(rawReason) || typeof rawSendEmail !== 'boolean') {
+      return NextResponse.json({ error: "Invalid field types." }, { status: 400 });
+    }
+
+    const employeeId = rawEmployeeId.trim();
+    const leaveType = rawLeaveType.trim();
+    const startDate = rawStartDate.trim();
+    const endDate = rawEndDate.trim();
+    const reason = rawReason.trim();
+    const sendEmail = rawSendEmail;
+
+    if (!employeeId || !leaveType || !startDate || !endDate || !reason) {
+      return NextResponse.json(
+        { error: "Please complete all fields." },
+        { status: 400 }
+      );
+    }
+
+    const { data: validLeaveType, error: typeError } = await supabaseAdmin
+      .from("leave_types")
+      .select("code")
+      .eq("code", leaveType)
+      .maybeSingle();
+
+    if (typeError) throw typeError;
+    if (!validLeaveType) {
+      return NextResponse.json({ error: "Invalid leave type." }, { status: 400 });
+    }
+
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!dateRegex.test(startDate) || !dateRegex.test(endDate)) {
+      return NextResponse.json(
+        { error: "Invalid date format. Use YYYY-MM-DD." },
+        { status: 400 }
+      );
+    }
+
+    const start = new Date(startDate + "T00:00:00.000Z");
+    const end = new Date(endDate + "T00:00:00.000Z");
+
+    if (
+      Number.isNaN(start.getTime()) ||
+      Number.isNaN(end.getTime()) ||
+      start.toISOString().slice(0, 10) !== startDate ||
+      end.toISOString().slice(0, 10) !== endDate
+    ) {
+      return NextResponse.json(
+        { error: "Invalid calendar date." },
+        { status: 400 }
+      );
+    }
+
+    if (end < start) {
+      return NextResponse.json(
+        { error: "End date cannot be before start date." },
+        { status: 400 }
+      );
+    }
+
+    // Verify employee belongs to the company and is active
+    const { data: employee, error: employeeError } = await supabaseAdmin
+      .from("employees")
+      .select("id, name, email")
+      .eq("id", employeeId)
+      .eq("company_id", company.id)
+      .eq("is_active", true)
+      .maybeSingle();
+
+    if (employeeError) throw employeeError;
+    if (!employee) {
+      return NextResponse.json(
+        { error: "Active employee not found." },
+        { status: 404 }
+      );
+    }
+
+    // Check overlaps
+    const { data: existingLeaves, error: overlapError } = await supabaseAdmin
+      .from("leave_requests")
+      .select("id, start_date, end_date, actual_return_date")
+      .eq("company_id", company.id)
+      .eq("employee_id", employeeId)
+      .in("status", ["approved", "pending"]);
+
+    if (overlapError) throw overlapError;
+
+    const hasOverlap = (existingLeaves ?? []).some((existing) => {
+      let effectiveEndDate = existing.end_date;
+      if (existing.actual_return_date) {
+        const date = new Date(existing.actual_return_date + "T00:00:00.000Z");
+        date.setUTCDate(date.getUTCDate() - 1);
+        effectiveEndDate = date.toISOString().slice(0, 10);
+      }
+
+      if (effectiveEndDate < existing.start_date) {
+        return false;
+      }
+
+      return existing.start_date <= endDate && effectiveEndDate >= startDate;
+    });
+
+    if (hasOverlap) {
+      return NextResponse.json(
+        { error: "Employee already has leave during these dates." },
+        { status: 409 }
+      );
+    }
+
+    // Create leave
+    const { error: insertError } = await supabaseAdmin
+      .from("leave_requests")
+      .insert({
+        company_id: company.id,
+        employee_id: employeeId,
+        leave_type: leaveType,
+        start_date: startDate,
+        end_date: endDate,
+        reason: reason,
+        status: "approved",
+        decided_by: user.id,
+        decided_at: new Date().toISOString(),
+      });
+
+    if (insertError) throw insertError;
+
+    // Send email
+    if (sendEmail && employee.email) {
+      try {
+        const start = new Date(startDate);
+        const end = new Date(endDate);
+        const duration = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+        
+        await sendManagerAssignedLeaveEmail({
+          employeeEmail: employee.email,
+          employeeName: employee.name,
+          companyName: company.name,
+          startDate,
+          endDate,
+          duration,
+          reason,
+        });
+      } catch (emailError) {
+        console.error("Failed to send manager-assigned leave email:", emailError);
+        return NextResponse.json({
+          success: true,
+          message: "Leave assigned, but email notification failed to send.",
+        });
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: "Leave assigned successfully.",
+    });
+  } catch (error) {
+    console.error("Manager leave assignment error:", error);
+    return NextResponse.json(
+      { error: "Could not assign leave. Please try again." },
       { status: 500 }
     );
   }
