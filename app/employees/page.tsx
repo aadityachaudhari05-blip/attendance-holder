@@ -161,7 +161,7 @@ export default function EmployeesPage() {
 
     if (!name || !companyId || adding) return;
 
-    if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       alert("Please enter a valid email address or leave the email field blank.");
       return;
     }
@@ -213,7 +213,7 @@ export default function EmployeesPage() {
 
     if (!editingEmployeeId || !companyId || !name || savingEmployeeEdit) return;
 
-    if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       alert("Please enter a valid email address or leave the email field blank.");
       return;
     }
@@ -696,13 +696,24 @@ export default function EmployeesPage() {
         </a>
 
         <header className="mt-10">
-          <div className="inline-block rounded-full bg-emerald-400/10 px-4 py-2 text-sm text-emerald-300">
-            Company setup
-          </div>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <div className="inline-block rounded-full bg-emerald-400/10 px-4 py-2 text-sm text-emerald-300">
+                Company setup
+              </div>
 
-          <h1 className="mt-5 text-4xl font-black sm:text-5xl">
-            Employee register
-          </h1>
+              <h1 className="mt-5 text-4xl font-black sm:text-5xl">
+                Employee register
+              </h1>
+            </div>
+
+            <a
+              href="/leave-management"
+              className="rounded-xl border border-emerald-400 px-5 py-3 font-bold text-emerald-300 hover:bg-emerald-400/10"
+            >
+              Leave Management
+            </a>
+          </div>
 
           <p className="mt-4 text-slate-400">
             Company:{" "}
